@@ -6,6 +6,8 @@ const Art = preload("res://scripts/town_art.gd")
 const Land = preload("res://scripts/settlement_land.gd")
 const Sim = preload("res://scripts/kingdom_sim.gd")
 var model_cache: Dictionary = {}
+var foliage_templates: Dictionary = {}
+var landscape_cache: Dictionary = {}
 var art: RefCounted
 var material_cache: Dictionary = {}
 var box_mesh_cache: Dictionary = {}
@@ -190,6 +192,7 @@ func city(city: Dictionary, selection: int = -1) -> void:
 	var cleared = {}
 	for id in city.get("cleared_trees", []):
 		cleared[id] = true
+	var foliage_groups: Dictionary = {}
 	var tree_index = 0
 	for tree in Land.forest(city):
 		tree_index += 1
@@ -202,8 +205,7 @@ func city(city: Dictionary, selection: int = -1) -> void:
 		var path = "nature-kit/" + tree_types[tree_index % tree_types.size()] + ".glb"
 		if city["terrain"] == "沙漠":
 			path = "nature-kit/tree_palmDetailedShort.glb"
-		var plant = model(vegetation, path, ground(point), tree["scale"], tree["rotation"])
-		art.foliage(plant)
+		add_foliage(foliage_groups, vegetation, path, ground(point), tree["scale"], tree["rotation"])
 	for job in city["jobs"]:
 		if job["kind"] == "clearing":
 			var point = Vector2(job["position"][0], job["position"][1])
@@ -218,8 +220,8 @@ func city(city: Dictionary, selection: int = -1) -> void:
 			notice.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 			notice.font_size = 36
 			marker.add_child(notice)
-	build_ground_cover(vegetation, rng)
-	batch_static_models(vegetation)
+	build_ground_cover(vegetation, rng, foliage_groups)
+	finish_foliage(vegetation, foliage_groups)
 	for index in range(city["lots"].size()):
 		var lot: Dictionary = city["lots"][index]
 		if lot["type"] == "empty" and not lot.has("planned_type"):
@@ -268,7 +270,7 @@ func city(city: Dictionary, selection: int = -1) -> void:
 			actor.position.y = Land.height(city, Vector2(actor.position.x, actor.position.z))
 
 
-func build_ground_cover(parent: Node3D, rng: RandomNumberGenerator) -> void:
+func build_ground_cover(parent: Node3D, rng: RandomNumberGenerator, groups: Dictionary) -> void:
 	if city_data["terrain"] == "沙漠":
 		return
 	var names = [
@@ -298,14 +300,49 @@ func build_ground_cover(parent: Node3D, rng: RandomNumberGenerator) -> void:
 		if blocked:
 			continue
 		var index = i % names.size() if i % 4 == 0 else i % 2
-		var plant = model(
+		add_foliage(
+			groups,
 			parent,
 			"nature-kit/" + names[index] + ".glb",
 			ground(point),
 			rng.randf_range(.38, .75),
 			rng.randf_range(-PI, PI)
 		)
-		art.foliage(plant)
+
+
+func add_foliage(groups: Dictionary, parent: Node3D, path: String, point: Vector3, size: float, rotation: float) -> void:
+	if not foliage_templates.has(path):
+		var prototype = model(parent, path, Vector3.ZERO)
+		art.foliage(prototype)
+		var meshes: Array = []
+		var inverse = prototype.global_transform.affine_inverse()
+		for mesh in prototype.find_children("*", "MeshInstance3D", true, false):
+			meshes.append({"mesh": mesh.mesh, "material": mesh.material_override, "transform": inverse * mesh.global_transform})
+		foliage_templates[path] = meshes
+		parent.remove_child(prototype)
+		prototype.queue_free()
+	var placement = Transform3D(Basis(Vector3.UP, rotation).scaled(Vector3.ONE * size), point)
+	for part in foliage_templates[path]:
+		var mesh: Mesh = part["mesh"]
+		var material_value: Material = part["material"]
+		var key = str(mesh.get_instance_id()) + ":" + str(material_value.get_instance_id() if material_value else 0)
+		if not groups.has(key):
+			groups[key] = {"mesh": mesh, "material": material_value, "transforms": []}
+		groups[key]["transforms"].append(placement * part["transform"])
+
+
+func finish_foliage(parent: Node3D, groups: Dictionary) -> void:
+	for group in groups.values():
+		var multi = MultiMesh.new()
+		multi.transform_format = MultiMesh.TRANSFORM_3D
+		multi.mesh = group["mesh"]
+		multi.instance_count = group["transforms"].size()
+		for i in range(multi.instance_count):
+			multi.set_instance_transform(i, group["transforms"][i])
+		var instance = MultiMeshInstance3D.new()
+		instance.multimesh = multi
+		instance.material_override = group["material"]
+		parent.add_child(instance)
 
 
 func ground(point: Vector2, offset: float = 0.0) -> Vector3:
@@ -370,43 +407,16 @@ func near_road(point: Vector2, width: float) -> bool:
 
 
 func build_landscape() -> void:
-	var surface = SurfaceTool.new()
-	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var grass = Color("#597143") if city_data["terrain"] != "沙漠" else Color("#b5a178")
-	for z in range(-132, 132, 2):
-		for x in range(-132, 132, 2):
-			var corners = [
-				Vector2(x, z), Vector2(x + 2, z), Vector2(x, z + 2), Vector2(x + 2, z + 2)
-			]
-			for index in [0, 1, 2, 1, 3, 2]:
-				var point: Vector2 = corners[index]
-				var h = Land.height(city_data, point)
-				var bank = Land.water_distance(city_data, point)
-				var color = grass.lerp(Color("#8b8970"), clampf((h - 3) / 9, 0, .75))
-				if bank < 4:
-					color = color.lerp(Color("#b5aa82"), 1 - smoothstep(0, 4, bank))
-				color = color.lightened((sin(point.x * .35) * cos(point.y * .29) + 1) * .025)
-				surface.set_normal(
-					(
-						Vector3(
-							(
-								Land.height(city_data, point - Vector2(.1, 0))
-								- Land.height(city_data, point + Vector2(.1, 0))
-							),
-							.2,
-							(
-								Land.height(city_data, point - Vector2(0, .1))
-								- Land.height(city_data, point + Vector2(0, .1))
-							)
-						)
-						. normalized()
-					)
-				)
-				surface.set_color(color)
-				surface.set_uv(point * .12)
-				surface.add_vertex(Vector3(point.x, h, point.y))
+	var key = str([city_data["position"], city_data["terrain"], city_data["coastal"], city_data.get("river_access", false)])
+	if not landscape_cache.has(key):
+		if landscape_cache.size() >= 3:
+			landscape_cache.erase(landscape_cache.keys()[0])
+		var near_mesh = create_land_mesh(grass)
+		landscape_cache[key] = {"near": near_mesh, "collision": near_mesh.create_trimesh_shape(), "distant": create_distant_mesh(grass)}
+	var cached: Dictionary = landscape_cache[key]
 	var land_mesh = MeshInstance3D.new()
-	land_mesh.mesh = surface.commit()
+	land_mesh.mesh = cached["near"]
 	var land_material = ShaderMaterial.new()
 	land_material.shader = load("res://scripts/ground.gdshader")
 	land_material.set_shader_parameter(
@@ -417,9 +427,16 @@ func build_landscape() -> void:
 	land_material.set_shader_parameter("land_mask", GroundArt.terrain_mask(city_data))
 	land_mesh.material_override = land_material
 	content.add_child(land_mesh)
-	land_mesh.create_trimesh_collision()
-	land_mesh.get_child(0).collision_layer = 2
-	build_distant_landscape(land_material, grass)
+	var body = StaticBody3D.new()
+	body.collision_layer = 2
+	var collision = CollisionShape3D.new()
+	collision.shape = cached["collision"]
+	body.add_child(collision)
+	land_mesh.add_child(body)
+	var distant = MeshInstance3D.new()
+	distant.mesh = cached["distant"]
+	distant.material_override = land_material
+	content.add_child(distant)
 	if city_data["coastal"] or city_data.get("river_access", false):
 		var water = MeshInstance3D.new()
 		var plane = PlaneMesh.new()
@@ -432,42 +449,84 @@ func build_landscape() -> void:
 		content.add_child(water)
 
 
-func build_distant_landscape(land_material: Material, grass: Color) -> void:
-	var tool = SurfaceTool.new()
-	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for z in range(-240, 240, 6):
-		for x in range(-240, 240, 6):
-			if x >= -132 and x < 132 and z >= -132 and z < 132:
-				continue
-			var points = [
-				Vector2(x, z), Vector2(x + 6, z), Vector2(x, z + 6), Vector2(x + 6, z + 6)
-			]
-			for index in [0, 1, 2, 1, 3, 2]:
-				var point: Vector2 = points[index]
-				var h = Land.height(city_data, point)
-				var normal = (
-					Vector3(
-						(
-							Land.height(city_data, point - Vector2(1, 0))
-							- Land.height(city_data, point + Vector2(1, 0))
-						),
-						2,
-						(
-							Land.height(city_data, point - Vector2(0, 1))
-							- Land.height(city_data, point + Vector2(0, 1))
-						)
-					)
-					. normalized()
-				)
-				tool.set_normal(normal)
-				tool.set_color(grass.lerp(Color("#81816c"), clampf(h / 65.0, 0, .55)))
-				tool.set_uv(point * .12)
-				tool.add_vertex(Vector3(point.x, h, point.y))
-	var mesh = MeshInstance3D.new()
-	mesh.mesh = tool.commit()
-	mesh.material_override = land_material
-	content.add_child(mesh)
+func create_land_mesh(grass: Color) -> ArrayMesh:
+	var side = 133
+	var vertices = PackedVector3Array()
+	var normals = PackedVector3Array()
+	var colors = PackedColorArray()
+	var uvs = PackedVector2Array()
+	var indices = PackedInt32Array()
+	vertices.resize(side * side)
+	normals.resize(side * side)
+	colors.resize(side * side)
+	uvs.resize(side * side)
+	for z in range(side):
+		for x in range(side):
+			var point = Vector2(-132 + x * 2, -132 + z * 2)
+			var index = z * side + x
+			var height = Land.height(city_data, point)
+			var bank = Land.water_distance(city_data, point)
+			var color = grass.lerp(Color("#8b8970"), clampf((height - 3) / 9, 0, .75))
+			if bank < 4:
+				color = color.lerp(Color("#b5aa82"), 1 - smoothstep(0, 4, bank))
+			colors[index] = color.lightened((sin(point.x * .35) * cos(point.y * .29) + 1) * .025)
+			vertices[index] = Vector3(point.x, height, point.y)
+			normals[index] = Vector3(
+				Land.height(city_data, point - Vector2(.1, 0)) - Land.height(city_data, point + Vector2(.1, 0)),
+				.2,
+				Land.height(city_data, point - Vector2(0, .1)) - Land.height(city_data, point + Vector2(0, .1))
+			).normalized()
+			uvs[index] = point * .12
+			if x < side - 1 and z < side - 1:
+				indices.append_array(PackedInt32Array([index, index + 1, index + side, index + 1, index + side + 1, index + side]))
+	var arrays = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var surface = ArrayMesh.new()
+	surface.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return surface
 
+
+func create_distant_mesh(grass: Color) -> ArrayMesh:
+	var side = 81
+	var vertices = PackedVector3Array()
+	var normals = PackedVector3Array()
+	var colors = PackedColorArray()
+	var uvs = PackedVector2Array()
+	var indices = PackedInt32Array()
+	vertices.resize(side * side)
+	normals.resize(side * side)
+	colors.resize(side * side)
+	uvs.resize(side * side)
+	for z in range(side):
+		for x in range(side):
+			var point = Vector2(-240 + x * 6, -240 + z * 6)
+			var index = z * side + x
+			var height = Land.height(city_data, point)
+			vertices[index] = Vector3(point.x, height, point.y)
+			normals[index] = Vector3(
+				Land.height(city_data, point - Vector2(1, 0)) - Land.height(city_data, point + Vector2(1, 0)),
+				2,
+				Land.height(city_data, point - Vector2(0, 1)) - Land.height(city_data, point + Vector2(0, 1))
+			).normalized()
+			colors[index] = grass.lerp(Color("#81816c"), clampf(height / 65.0, 0, .55))
+			uvs[index] = point * .12
+			if x < side - 1 and z < side - 1 and not (point.x >= -132 and point.x < 132 and point.y >= -132 and point.y < 132):
+				indices.append_array(PackedInt32Array([index, index + 1, index + side, index + 1, index + side + 1, index + side]))
+	var arrays = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh = ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
 func selection_ring(parent: Node3D, radius_value: float, color: Color) -> void:
 	var mesh = MeshInstance3D.new()

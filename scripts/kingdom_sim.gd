@@ -165,6 +165,20 @@ func _init() -> void:
 
 
 func initial_state() -> Dictionary:
+	# The precomputed layout avoids rebuilding every city at startup.
+	# Regenerate it with tools/bake_initial_state.gd after changing world generation.
+	var path = "res://assets/world/initial_state.bin"
+	if FileAccess.file_exists(path):
+		var file = FileAccess.open(path, FileAccess.READ)
+		var baked = file.get_var() if file != null else null
+		if baked is Dictionary and baked.get("world_hash", "") == JSON.stringify(WORLD).sha256_text():
+			var saved_state = baked.get("state")
+			if saved_state is Dictionary and saved_state.get("cities", []).size() == WORLD["regions"].size():
+				return saved_state
+	return generate_initial_state()
+
+
+func generate_initial_state() -> Dictionary:
 	var cities: Array = []
 	for i in range(WORLD["regions"].size()):
 		var source: Dictionary = WORLD["regions"][i]

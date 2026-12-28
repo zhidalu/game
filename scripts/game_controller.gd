@@ -238,6 +238,7 @@ func footer_actions() -> void:
 
 
 func show_world() -> void:
+	scene.set_process(false)
 	mode = "world"
 	market_open = false
 	build_type = ""
@@ -258,6 +259,7 @@ func show_world() -> void:
 
 
 func open_city(id: int) -> void:
+	scene.set_process(true)
 	mode = "city"
 	build_type = ""
 	city_id = id
@@ -1060,6 +1062,7 @@ func send_order() -> void:
 
 
 func open_battle(battle: Dictionary) -> void:
+	scene.set_process(true)
 	mode = "battle"
 	active_battle = battle
 	map.visible = false
