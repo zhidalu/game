@@ -1,0 +1,1170 @@
+extends RefCounted
+
+const Land = preload("res://scripts/settlement_land.gd")
+const WORLD = preload("res://scripts/world_data.gd").DATA
+const SAVE_PATH = "user://archipelago_v9.json"
+const LEGACY_SAVE_PATH = "user://archipelago_v7.json"
+const OLDER_SAVE_PATH = "user://archipelago_v3.json"
+const DAY_SECONDS = 60.0
+const BUILDINGS = {
+	"hall":
+	{"name": "议政厅", "gold": 90, "wood": 55, "iron": 18, "seconds": 28.0, "role": "提高税收与建设上限"},
+	"housing":
+	{"name": "居民区", "gold": 38, "wood": 32, "iron": 0, "seconds": 16.0, "role": "增加 400 人口容量"},
+	"farm":
+	{"name": "农田区", "gold": 30, "wood": 25, "iron": 0, "seconds": 16.0, "role": "每日增加 16 粮食"},
+	"market":
+	{"name": "市集", "gold": 50, "wood": 28, "iron": 4, "seconds": 20.0, "role": "每日增加 14 金币"},
+	"lumber":
+	{"name": "伐木场", "gold": 35, "wood": 15, "iron": 5, "seconds": 17.0, "role": "每日增加 14 木材"},
+	"mine":
+	{"name": "矿场", "gold": 48, "wood": 22, "iron": 0, "seconds": 22.0, "role": "每日增加 10 铁矿"},
+	"barracks":
+	{"name": "军营区", "gold": 60, "wood": 36, "iron": 12, "seconds": 24.0, "role": "解锁征兵，升级解锁精锐"},
+	"walls":
+	{"name": "城防营", "gold": 70, "wood": 28, "iron": 25, "seconds": 26.0, "role": "每级增加 15% 守军防御"},
+	"village":
+	{
+		"name": "村庄",
+		"gold": 75,
+		"wood": 65,
+		"iron": 5,
+		"seconds": 26.0,
+		"role": "新增 600 人口容量，每日产出 8 金币和 10 粮食"
+	},
+	"shipyard":
+	{
+		"name": "港口区",
+		"gold": 90,
+		"wood": 70,
+		"iron": 20,
+		"seconds": 30.0,
+		"role": "海岸或通航河岸专用，建造运输船和战船"
+	}
+}
+const UNITS = {
+	"militia":
+	{
+		"name": "民兵",
+		"power": 14,
+		"gold": 18,
+		"food": 6,
+		"iron": 0,
+		"tier": 1,
+		"model": "mini-characters/character-soldier.glb",
+		"weapon": "weapon-spear",
+		"role": "长枪步兵"
+	},
+	"shield":
+	{
+		"name": "盾剑兵",
+		"power": 23,
+		"gold": 30,
+		"food": 8,
+		"iron": 5,
+		"tier": 1,
+		"model": "mini-characters/character-knight.glb",
+		"weapon": "weapon-sword",
+		"role": "近战前排"
+	},
+	"archer":
+	{
+		"name": "弓箭手",
+		"power": 21,
+		"gold": 28,
+		"food": 7,
+		"iron": 3,
+		"tier": 1,
+		"model": "mini-forest/character-archer.glb",
+		"weapon": "weapon-bow",
+		"role": "远程射击"
+	},
+	"raider":
+	{
+		"name": "重矛兵",
+		"power": 29,
+		"gold": 40,
+		"food": 8,
+		"iron": 8,
+		"tier": 2,
+		"model": "mini-characters/character-raider.glb",
+		"weapon": "weapon-spear",
+		"role": "反冲锋"
+	},
+	"cavalry":
+	{
+		"name": "骑兵",
+		"power": 42,
+		"gold": 70,
+		"food": 16,
+		"wood": 0,
+		"iron": 12,
+		"tier": 2,
+		"seconds": 20.0,
+		"model": "mini-characters/character-knight.glb",
+		"weapon": "weapon-spear",
+		"role": "快速冲锋，侧翼包抄时攻击增强"
+	},
+	"catapult":
+	{
+		"name": "投石车",
+		"power": 48,
+		"gold": 85,
+		"food": 8,
+		"wood": 55,
+		"iron": 18,
+		"tier": 2,
+		"seconds": 28.0,
+		"model": "castle-kit/siege-catapult.glb",
+		"role": "后排投射巨石，攻城时克制城防"
+	},
+	"royal":
+	{
+		"name": "王家卫士",
+		"power": 38,
+		"gold": 52,
+		"food": 10,
+		"iron": 12,
+		"tier": 3,
+		"model": "mini-characters/character-knight.glb",
+		"weapon": "weapon-sword",
+		"role": "重甲精锐"
+	}
+}
+const SHIPS = {
+	"transport":
+	{"name": "运输帆船", "gold": 65, "wood": 65, "iron": 8, "seconds": 22.0, "capacity": 6, "power": 0},
+	"warship":
+	{
+		"name": "护航战船",
+		"gold": 100,
+		"wood": 90,
+		"iron": 30,
+		"seconds": 32.0,
+		"capacity": 0,
+		"power": 45
+	}
+}
+var state: Dictionary
+var revision = 0
+var route_graph: Dictionary = {}
+var notice = ""
+
+
+func _init() -> void:
+	for route in WORLD["routes"]:
+		var a = int(route["a"])
+		var b = int(route["b"])
+		if not route_graph.has(a):
+			route_graph[a] = []
+		if not route_graph.has(b):
+			route_graph[b] = []
+		route_graph[a].append({"to": b, "route": route, "reverse": false})
+		route_graph[b].append({"to": a, "route": route, "reverse": true})
+	state = load_state()
+
+
+func initial_state() -> Dictionary:
+	var cities: Array = []
+	for i in range(WORLD["regions"].size()):
+		var source: Dictionary = WORLD["regions"][i]
+		var city = source.duplicate(true)
+		city["lots"] = [
+			{"type": "hall", "level": 1},
+			{"type": "housing", "level": 1},
+			{"type": "housing", "level": 1},
+			{"type": "farm", "level": 1},
+			{"type": "market", "level": 1},
+			{"type": "barracks", "level": 1}
+		]
+		for j in range(6):
+			city["lots"].append({"type": "empty", "level": 0})
+		city["units"] = [
+			{"type": "militia", "level": 1, "count": 2}, {"type": "shield", "level": 1, "count": 1}
+		]
+		city["fleet"] = {
+			"transport": 0, "warship": 1 if source["coastal"] and source["owner"] != "player" else 0
+		}
+		city["jobs"] = []
+		if source["type"] == "capital":
+			city["lots"][6] = {"type": "lumber", "level": 1}
+			city["lots"][7] = {"type": "mine", "level": 1}
+		city["population"] = mini(1600, int(city["population"]))
+		city["loyalty"] = 90
+		if source["owner"] == "player":
+			city["units"] = [
+				{"type": "militia", "level": 1, "count": 4},
+				{"type": "shield", "level": 1, "count": 2},
+				{"type": "archer", "level": 1, "count": 2}
+			]
+		diversify_city(city, i)
+		Land.prepare(city)
+		Land.prepare_forest(city)
+		cities.append(city)
+	return {
+		"version": 3,
+		"clock": 0.0,
+		"day": 1,
+		"resources": {"gold": 580, "food": 360, "wood": 330, "iron": 160},
+		"cities": cities,
+		"orders": [],
+		"next_order": 1,
+		"battles": [],
+		"selected": WORLD["start"],
+		"logs": ["三大陆三十国。灰松诸城迎来新王。"],
+		"ai_day": 0,
+		"trade": initial_trade()
+	}
+
+
+func initial_trade() -> Dictionary:
+	var nations = {}
+	var number = 0
+	for faction in WORLD["factions"]:
+		if faction["id"] == "player":
+			continue
+		var inventory = {}
+		for resource in ["food", "wood", "iron"]:
+			var offset = {"food": 0, "wood": 1, "iron": 2}[resource]
+			inventory[resource] = 100 + ((number * 83 + offset * 137) % 420)
+		nations[faction["id"]] = {
+			"stock": inventory,
+			"gold": 800 + (number * 139) % 900,
+			"tariff": 5 + (number % 5) * 5,
+			"index": number
+		}
+		number += 1
+	return {"nations": nations, "tariff": 10, "last_revenue": 0, "prices": {"food": 2.0, "wood": 3.0, "iron": 5.0}}
+
+
+func market_quote(nation_id: String, resource: String, buying: bool, amount: int) -> Dictionary:
+	var nations: Dictionary = state["trade"]["nations"]
+	if not nations.has(nation_id) or resource not in ["food", "wood", "iron"] or amount <= 0:
+		return {}
+	var nation: Dictionary = nations[nation_id]
+	var stock = int(nation["stock"][resource])
+	var scarcity = clampf(1.35 - float(stock) / 1000.0, .65, 1.5)
+	var unit_price = float(state["trade"]["prices"][resource]) * scarcity
+	var base = maxi(1, ceili(unit_price * amount * (1.0 if buying else .8)))
+	var duty = ceili(base * float(nation["tariff"]) / 100.0)
+	return {"base": base, "duty": duty, "total": base + duty if buying else maxi(0, base - duty)}
+
+
+func trade_resource(nation_id: String, resource: String, buying: bool, amount: int) -> String:
+	var quote = market_quote(nation_id, resource, buying, amount)
+	if quote.is_empty() or amount > 1000:
+		return "交易条件无效。"
+	var nation: Dictionary = state["trade"]["nations"][nation_id]
+	if not state["cities"].any(func(city): return city["owner"] == nation_id):
+		return "该国已失去所有城池，无法交易。"
+	if buying:
+		if int(nation["stock"][resource]) < amount:
+			return "对方库存不足。"
+		if int(state["resources"]["gold"]) < int(quote["total"]):
+			return "国库金币不足。"
+		state["resources"]["gold"] -= int(quote["total"])
+		state["resources"][resource] += amount
+		nation["stock"][resource] -= amount
+		nation["gold"] += int(quote["total"])
+	else:
+		if int(state["resources"][resource]) < amount:
+			return "本国库存不足。"
+		if int(nation["gold"]) < int(quote["base"]):
+			return "对方国库不足。"
+		state["resources"]["gold"] += int(quote["total"])
+		state["resources"][resource] -= amount
+		nation["stock"][resource] += amount
+		nation["gold"] -= int(quote["total"])
+	var direction = 1.0 if buying else -1.0
+	state["trade"]["prices"][resource] = clampf(float(state["trade"]["prices"][resource]) * (1.0 + direction * minf(.15, amount / 2000.0)), .5, 15.0)
+	log_event("与%s交易%d单位%s。" % [owner_name(nation_id), amount, {"food":"粮食", "wood":"木材", "iron":"铁矿"}[resource]])
+	save()
+	return ""
+
+
+func set_tariff(rate: int) -> void:
+	state["trade"]["tariff"] = clampi(rate, 0, 50)
+	log_event("本国商贸关税调整为%d%%。" % int(state["trade"]["tariff"]))
+	save()
+
+
+func advance_market() -> void:
+	var trade: Dictionary = state["trade"]
+	var day = int(state["day"])
+	for resource in ["food", "wood", "iron"]:
+		var wave = sin(float(day) * .37 + {"food": 0.0, "wood": 2.1, "iron": 4.2}[resource]) * .045
+		var anchor = {"food": 2.0, "wood": 3.0, "iron": 5.0}[resource]
+		var current = float(trade["prices"][resource])
+		trade["prices"][resource] = clampf(current * (1.0 + wave) + (anchor - current) * .025, .5, 15.0)
+	for nation_id in trade["nations"]:
+		var nation: Dictionary = trade["nations"][nation_id]
+		var cities = state["cities"].filter(func(city): return city["owner"] == nation_id).size()
+		if cities == 0:
+			continue
+		var index = int(nation["index"])
+		for resource in ["food", "wood", "iron"]:
+			var speciality = ["food", "wood", "iron"][index % 3] == resource
+			var production = cities * (5 if speciality else 2)
+			var demand = 3 + (index + day) % 5
+			nation["stock"][resource] = clampi(int(nation["stock"][resource]) + production - demand, 0, 1500)
+		nation["gold"] = mini(10000, int(nation["gold"]) + cities * 8)
+	var rate = int(trade["tariff"])
+	var merchant_volume = maxi(0, 100 - rate * 2)
+	trade["last_revenue"] = int(merchant_volume * rate / 100)
+	state["resources"]["gold"] += int(trade["last_revenue"])
+
+
+func load_state() -> Dictionary:
+	var defaults = initial_state()
+	if "--test-isolated" in OS.get_cmdline_user_args():
+		return defaults
+	var source = SAVE_PATH if FileAccess.file_exists(SAVE_PATH) else LEGACY_SAVE_PATH
+	if not FileAccess.file_exists(source):
+		source = OLDER_SAVE_PATH
+	if not FileAccess.file_exists(source):
+		return defaults
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(source))
+	return normalize_state(parsed, defaults)
+
+
+func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
+	if not parsed is Dictionary or parsed.get("version", 0) != 3:
+		return defaults
+	if not parsed.get("cities", []) is Array or parsed["cities"].size() != WORLD["regions"].size():
+		return defaults
+	for key in defaults:
+		if not parsed.has(key):
+			parsed[key] = defaults[key]
+	for i in range(parsed["cities"].size()):
+		# Each city owns all nested mutable arrays after loading.
+		parsed["cities"][i] = parsed["cities"][i].duplicate(true)
+		if not parsed["cities"][i].get("city_profile_v7", false):
+			var legacy = legacy_layout(WORLD["regions"][i])
+			var existing: Dictionary = parsed["cities"][i]
+			if (
+				(
+					JSON.parse_string(JSON.stringify(existing["lots"]))
+					== JSON.parse_string(JSON.stringify(legacy["lots"]))
+				)
+				and (
+					JSON.parse_string(JSON.stringify(existing.get("roads", [])))
+					== JSON.parse_string(JSON.stringify(legacy["roads"]))
+				)
+				and existing["jobs"].is_empty()
+			):
+				for key in ["lots", "roads", "population", "prosperity", "cleared_trees"]:
+					existing[key] = (
+						defaults["cities"][i][key].duplicate(true)
+						if defaults["cities"][i][key] is Array
+						else defaults["cities"][i][key]
+					)
+			else:
+				existing["prosperity"] = (
+					"繁华城镇"
+					if (
+						existing["lots"].filter(func(lot): return lot["type"] != "empty").size()
+						>= 12
+					)
+					else "发展城镇"
+				)
+			existing["city_profile_v7"] = true
+		for key in defaults["cities"][i]:
+			if not parsed["cities"][i].has(key) and key != "cleared_trees":
+				parsed["cities"][i][key] = defaults["cities"][i][key]
+		Land.prepare(parsed["cities"][i])
+		Land.prepare_forest(parsed["cities"][i])
+	return parsed
+
+
+func save() -> bool:
+	if "--test-isolated" in OS.get_cmdline_user_args():
+		return true
+	var file = FileAccess.open(SAVE_PATH + ".tmp", FileAccess.WRITE)
+	if file == null:
+		return false
+	file.store_string(JSON.stringify(state))
+	file.close()
+	var destination = ProjectSettings.globalize_path(SAVE_PATH)
+	var temporary = ProjectSettings.globalize_path(SAVE_PATH + ".tmp")
+	if FileAccess.file_exists(SAVE_PATH):
+		DirAccess.copy_absolute(destination, destination + ".bak")
+	return DirAccess.rename_absolute(temporary, destination) == OK
+
+
+func log_event(text: String) -> void:
+	state["logs"].push_front("第%d天  %s" % [int(state["day"]), text])
+	state["logs"] = state["logs"].slice(0, 30)
+	revision += 1
+
+
+func owner_name(owner: String) -> String:
+	for faction in WORLD["factions"]:
+		if faction["id"] == owner:
+			return faction["name"]
+	return "自由城"
+
+
+func building_level(city_id: int, type: String) -> int:
+	var value = 0
+	for lot in state["cities"][city_id]["lots"]:
+		if lot["type"] == type:
+			value = maxi(value, int(lot["level"]))
+	return value
+
+
+func owned(city_id: int) -> bool:
+	return (
+		city_id >= 0
+		and city_id < state["cities"].size()
+		and state["cities"][city_id]["owner"] == "player"
+	)
+
+
+func affordable(cost: Dictionary) -> bool:
+	for resource in ["gold", "wood", "iron", "food"]:
+		if int(state["resources"][resource]) < int(cost.get(resource, 0)):
+			return false
+	return true
+
+
+func pay(cost: Dictionary) -> void:
+	for resource in ["gold", "wood", "iron", "food"]:
+		state["resources"][resource] -= int(cost.get(resource, 0))
+
+
+func construction_cost(type: String, level: int) -> Dictionary:
+	var data: Dictionary = BUILDINGS[type]
+	return {
+		"gold": int(data["gold"]) * level,
+		"wood": int(data["wood"]) * level,
+		"iron": int(data["iron"]) * level,
+		"seconds": float(data["seconds"]) * level
+	}
+
+
+func lot_job(city_id: int, lot_id: int) -> Dictionary:
+	for job in state["cities"][city_id]["jobs"]:
+		if job["kind"] == "building" and int(job["lot"]) == lot_id:
+			return job
+	return {}
+
+
+func construct(city_id: int, lot_id: int, type: String) -> String:
+	if not owned(city_id):
+		return "只能建设本国城池。"
+	var city: Dictionary = state["cities"][city_id]
+	if lot_id < 0 or lot_id >= city["lots"].size() or not BUILDINGS.has(type):
+		return "地块不存在。"
+	var lot: Dictionary = city["lots"][lot_id]
+	if not lot_job(city_id, lot_id).is_empty():
+		return "该地块正在施工。"
+	if lot["type"] != "empty" and lot["type"] != type:
+		return "请在空地建设。"
+	if lot["type"] == "empty":
+		var point = Vector2(lot["position"][0], lot["position"][1])
+		var error = Land.construction_error(city, type, point, lot_id)
+		if not error.is_empty():
+			return error
+	var level = int(lot["level"]) + 1
+	if level > 3:
+		return "建筑已达到 3 级。"
+	if type != "hall" and level > building_level(city_id, "hall") + 1:
+		return "请先升级议政厅。"
+	var cost = construction_cost(type, level)
+	if not affordable(cost):
+		return "国库资源不足。"
+	pay(cost)
+	city["jobs"].append(
+		{
+			"kind": "building",
+			"lot": lot_id,
+			"type": type,
+			"level": level,
+			"remaining": cost["seconds"],
+			"duration": cost["seconds"]
+		}
+	)
+	log_event("%s开始%s%s。" % [city["name"], "升级" if level > 1 else "建造", BUILDINGS[type]["name"]])
+	save()
+	return ""
+
+
+func population_capacity(city_id: int) -> int:
+	var capacity = 800
+	for lot in state["cities"][city_id]["lots"]:
+		if lot["type"] == "housing":
+			capacity += 400 * int(lot["level"])
+		if lot["type"] == "village":
+			capacity += 600 * int(lot["level"])
+	return capacity
+
+
+func city_income(city_id: int) -> Dictionary:
+	var city: Dictionary = state["cities"][city_id]
+	var result = {"gold": 4 + int(city["population"]) / 150, "food": 0, "wood": 0, "iron": 0}
+	for lot in city["lots"]:
+		var level = int(lot["level"])
+		match lot["type"]:
+			"hall":
+				result["gold"] += 5 * level
+			"market":
+				result["gold"] += 14 * level
+			"farm":
+				result["food"] += 16 * level
+			"lumber":
+				result["wood"] += 14 * level
+			"mine":
+				result["iron"] += 10 * level
+			"shipyard":
+				result["gold"] += 6 * level
+			"village":
+				result["gold"] += 8 * level
+				result["food"] += 10 * level
+	result["gold"] = int(result["gold"] * float(city["bonus"][0]))
+	result["food"] = int(result["food"] * float(city["bonus"][1])) - unit_count(city["units"])
+	result["iron"] = int(result["iron"] * float(city["bonus"][2]))
+	return result
+
+
+func unit_count(units: Array) -> int:
+	var count = 0
+	for unit in units:
+		count += int(unit["count"])
+	return count
+
+
+func power(units: Array) -> float:
+	var result = 0.0
+	for unit in units:
+		result += (
+			float(UNITS[unit["type"]]["power"])
+			* pow(2.35, int(unit["level"]) - 1)
+			* int(unit["count"])
+		)
+	return result
+
+
+func add_unit(units: Array, type: String, level: int, count: int = 1) -> void:
+	for unit in units:
+		if unit["type"] == type and int(unit["level"]) == level:
+			unit["count"] += count
+			return
+	units.append({"type": type, "level": level, "count": count})
+
+
+func recruit(city_id: int, type: String) -> String:
+	if not owned(city_id) or not UNITS.has(type):
+		return "请选择本国兵营。"
+	var city: Dictionary = state["cities"][city_id]
+	var data: Dictionary = UNITS[type]
+	if building_level(city_id, "barracks") < int(data["tier"]):
+		return "兵营等级不足。"
+	if int(city["population"]) < 110:
+		return "可征召人口不足。"
+	if not affordable(data):
+		return "征兵资源不足。"
+	pay(data)
+	city["population"] -= 10
+	var duration = float(data.get("seconds", 12.0))
+	city["jobs"].append({"kind": "unit", "type": type, "remaining": duration, "duration": duration})
+	log_event("%s正在训练%s。" % [city["name"], data["name"]])
+	save()
+	return ""
+
+
+func merge(city_id: int, index: int) -> String:
+	if not owned(city_id):
+		return "只能整编本国驻军。"
+	var units: Array = state["cities"][city_id]["units"]
+	if index < 0 or index >= units.size():
+		return "部队不存在。"
+	var unit: Dictionary = units[index]
+	if int(unit["count"]) < 2 or int(unit["level"]) >= 3:
+		return "需要两支同级部队，最高为 3 级。"
+	var cost = {"iron": 7 * int(unit["level"])}
+	if not affordable(cost):
+		return "铁矿不足。"
+	pay(cost)
+	var type: String = unit["type"]
+	var next_level = int(unit["level"]) + 1
+	unit["count"] -= 2
+	if int(unit["count"]) == 0:
+		units.remove_at(index)
+	add_unit(units, type, next_level)
+	log_event(
+		"%s完成整编，%s提升至%d级。" % [state["cities"][city_id]["name"], UNITS[type]["name"], next_level]
+	)
+	save()
+	return ""
+
+
+func build_ship(city_id: int, type: String) -> String:
+	if not owned(city_id) or not SHIPS.has(type):
+		return "请选择本国港口。"
+	if building_level(city_id, "shipyard") == 0:
+		return "先在海岸或通航河岸建设港口船坞。"
+	var data: Dictionary = SHIPS[type]
+	if not affordable(data):
+		return "造船资源不足。"
+	pay(data)
+	state["cities"][city_id]["jobs"].append(
+		{"kind": "ship", "type": type, "remaining": data["seconds"], "duration": data["seconds"]}
+	)
+	log_event("%s开始建造%s。" % [state["cities"][city_id]["name"], data["name"]])
+	save()
+	return ""
+
+
+func route_plan(source: int, target: int) -> Dictionary:
+	if source == target:
+		return {"error": "请选择另一座城池。"}
+	if not owned(source):
+		return {"error": "出发城市必须属于本国。"}
+	var cities: Array = state["cities"]
+	if target < 0 or target >= cities.size():
+		return {"error": "目标城市不存在。"}
+	var open: Array = [source]
+	var distances = {source: 0.0}
+	var previous: Dictionary = {}
+	while not open.is_empty():
+		var current = int(open[0])
+		for candidate in open:
+			if distances[candidate] < distances[current]:
+				current = int(candidate)
+		open.erase(current)
+		if current == target:
+			break
+		for edge in route_graph.get(current, []):
+			var other = int(edge["to"])
+			if other != target and cities[other]["owner"] != "player":
+				continue
+			var route: Dictionary = edge["route"]
+			if (
+				route["sea"]
+				and current != source
+				and (not previous.has(current) or not previous[current]["edge"]["route"]["sea"])
+			):
+				continue
+			# Ships depart only from the dispatch city. Inland armies first transfer to a friendly port.
+			if (
+				route["sea"]
+				and (
+					not (cities[source]["coastal"] or cities[source].get("river_access", false))
+					or building_level(source, "shipyard") == 0
+				)
+			):
+				continue
+			var points: Array = route["points"]
+			var length = 0.0
+			for i in range(1, points.size()):
+				length += Vector2(points[i][0], points[i][1]).distance_to(
+					Vector2(points[i - 1][0], points[i - 1][1])
+				)
+			var weight = length / (55.0 if route["sea"] else 35.0)
+			var cost = float(distances[current]) + weight
+			if cost < float(distances.get(other, INF)):
+				distances[other] = cost
+				previous[other] = {"from": current, "edge": edge}
+				if not other in open:
+					open.append(other)
+	if not distances.has(target):
+		return {"error": "航路或陆路尚未打通。跨大陆需从建有船坞的沿海城市出发，途中只能经过友方城市。"}
+	var chain: Array = []
+	var cursor = target
+	while cursor != source:
+		chain.push_front(previous[cursor]["edge"])
+		cursor = int(previous[cursor]["from"])
+	var path: Array = []
+	var segments: Array = []
+	var sea = false
+	var last_port = -1
+	for edge in chain:
+		var geometry: Array = edge["route"]["points"].duplicate(true)
+		if edge["reverse"]:
+			geometry.reverse()
+		path.append_array(geometry)
+		segments.append({"to": int(edge["to"]), "sea": edge["route"]["sea"]})
+		if edge["route"]["sea"]:
+			sea = true
+			last_port = int(edge["to"])
+	return {
+		"error": "",
+		"points": path,
+		"segments": segments,
+		"sea": sea,
+		"fleet_port": last_port,
+		"duration": maxf(6, float(distances[target])),
+		"source": source,
+		"target": target
+	}
+
+
+func dispatch(source: int, target: int, allocations: Array) -> String:
+	var plan = route_plan(source, target)
+	if not plan.get("error", "").is_empty():
+		return plan["error"]
+	var city: Dictionary = state["cities"][source]
+	var army: Array = []
+	if allocations.size() != city["units"].size():
+		return "驻军已变化，请重新选择兵力。"
+	for i in range(allocations.size()):
+		var amount = int(allocations[i])
+		if amount < 0 or amount > int(city["units"][i]["count"]):
+			return "可调兵力不足。"
+		if amount > 0:
+			var unit: Dictionary = city["units"][i].duplicate(true)
+			unit["count"] = amount
+			army.append(unit)
+	if army.is_empty():
+		return "请选择出征部队。"
+	var fleet = {"transport": 0, "warship": 0}
+	if plan["sea"]:
+		fleet = city["fleet"].duplicate(true)
+		if int(fleet["transport"]) * 6 < unit_count(army):
+			return "运输船容量不足，每艘可搭载 6 支小队。"
+		if int(fleet["warship"]) < 1:
+			return "跨海出征需要至少 1 艘护航战船。"
+	var supply = maxi(8, ceili(float(plan["duration"]) * unit_count(army) * .08))
+	if int(state["resources"]["food"]) < supply:
+		return "行军粮草不足。"
+	state["resources"]["food"] -= supply
+	for i in range(allocations.size()):
+		city["units"][i]["count"] -= int(allocations[i])
+	city["units"] = city["units"].filter(func(u): return int(u["count"]) > 0)
+	if plan["sea"]:
+		city["fleet"] = {"transport": 0, "warship": 0}
+	state["orders"].append(
+		{
+			"id": int(state["next_order"]),
+			"source": source,
+			"target": target,
+			"units": army,
+			"fleet": fleet,
+			"fleet_port": plan["fleet_port"],
+			"points": plan["points"],
+			"segments": plan["segments"],
+			"sea": plan["sea"],
+			"elapsed": 0.0,
+			"duration": plan["duration"],
+			"status": "marching"
+		}
+	)
+	state["next_order"] += 1
+	log_event(
+		(
+			"%s部队向%s进军，预计%d秒抵达。"
+			% [city["name"], state["cities"][target]["name"], ceili(plan["duration"])]
+		)
+	)
+	save()
+	return ""
+
+
+func tick(delta: float) -> void:
+	state["clock"] += delta
+	var next_day = int(float(state["clock"]) / DAY_SECONDS) + 1
+	while next_day > int(state["day"]):
+		state["day"] += 1
+		advance_day()
+	for city_id in range(state["cities"].size()):
+		var city: Dictionary = state["cities"][city_id]
+		for j in range(city["jobs"].size() - 1, -1, -1):
+			var job: Dictionary = city["jobs"][j]
+			job["remaining"] = maxf(0, float(job["remaining"]) - delta)
+			if (
+				job["kind"] == "expansion"
+				and not job.get("wall_cleared", false)
+				and float(job["remaining"]) <= float(job["duration"]) * .65
+			):
+				var new_trees = 0
+				for id in job.get("trees", []):
+					if not id in city["cleared_trees"]:
+						city["cleared_trees"].append(id)
+						new_trees += 1
+				state["resources"]["wood"] += new_trees * 6
+				job["wall_cleared"] = true
+				log_event(city["name"] + "的拓建墙线已完成开荒，开始修筑外围城墙。")
+			if float(job["remaining"]) <= 0:
+				match job["kind"]:
+					"building":
+						var lot: Dictionary = city["lots"][int(job["lot"])]
+						lot["type"] = job["type"]
+						lot["level"] = int(job["level"])
+						lot.erase("planned_type")
+					"clearing":
+						for id in job["trees"]:
+							if not id in city["cleared_trees"]:
+								city["cleared_trees"].append(id)
+						state["resources"]["wood"] += job["trees"].size() * 6
+					"expansion":
+						city["expansion_stage"] = int(job["stage"])
+					"unit":
+						add_unit(city["units"], job["type"], 1)
+					"ship":
+						city["fleet"][job["type"]] += 1
+				city["jobs"].remove_at(j)
+				log_event(
+					(
+						"%s的%s已完成。"
+						% [
+							city["name"],
+							(
+								"建设"
+								if job["kind"] == "building"
+								else (
+									{
+										"unit": "训练",
+										"ship": "造船",
+										"clearing": "伐木开荒",
+										"expansion": "城池拓建"
+									}
+									. get(job["kind"], "工程")
+								)
+							)
+						]
+					)
+				)
+	for order in state["orders"]:
+		if order["status"] != "marching":
+			continue
+		order["elapsed"] = minf(float(order["duration"]), float(order["elapsed"]) + delta)
+		if float(order["elapsed"]) >= float(order["duration"]):
+			arrive(order)
+	state["orders"] = state["orders"].filter(func(o): return o["status"] != "done")
+
+
+func arrive(order: Dictionary) -> void:
+	var target = int(order["target"])
+	var city: Dictionary = state["cities"][target]
+	if city["owner"] == "player":
+		for unit in order["units"]:
+			add_unit(city["units"], unit["type"], int(unit["level"]), int(unit["count"]))
+		dock_fleet(order, target)
+		order["status"] = "done"
+		log_event("援军已抵达%s。" % city["name"])
+	else:
+		order["status"] = "battle"
+		state["battles"].append(
+			{
+				"order_id": order["id"],
+				"target": target,
+				"stage": "sea" if order["sea"] and int(city["fleet"]["warship"]) > 0 else "land",
+				"time": 0.0,
+				"tactic": "guard",
+				"player_hp": power(order["units"]) * 5,
+				"enemy_hp": power(city["units"]) * 5 * (1 + building_level(target, "walls") * .15),
+				"player_max": power(order["units"]) * 5,
+				"enemy_max": power(city["units"]) * 5 * (1 + building_level(target, "walls") * .15),
+				"naval_hp": maxf(1, int(order["fleet"]["warship"]) * 100),
+				"naval_enemy_hp": maxf(1, int(city["fleet"]["warship"]) * 100),
+				"naval_max": maxf(1, int(order["fleet"]["warship"]) * 100),
+				"naval_enemy_max": maxf(1, int(city["fleet"]["warship"]) * 100),
+				"over": false,
+				"won": false
+			}
+		)
+		log_event("军队抵达%s，战斗开始。" % city["name"])
+	revision += 1
+
+
+func dock_fleet(order: Dictionary, fallback: int) -> void:
+	var port = int(order.get("fleet_port", fallback))
+	if port < 0 or not owned(port):
+		port = fallback
+	if not owned(port):
+		return
+	for type in SHIPS:
+		state["cities"][port]["fleet"][type] += int(order["fleet"][type])
+
+
+func order_by_id(id: int) -> Dictionary:
+	for order in state["orders"]:
+		if int(order["id"]) == id:
+			return order
+	return {}
+
+
+func battle_tick(battle: Dictionary, delta: float) -> bool:
+	if battle["over"]:
+		return false
+	battle["time"] += delta
+	if float(battle["time"]) < 1.4:
+		return false
+	battle["time"] = 0.0
+	var order = order_by_id(int(battle["order_id"]))
+	if order.is_empty():
+		return false
+	var city: Dictionary = state["cities"][int(battle["target"])]
+	if battle["stage"] == "sea":
+		battle["naval_enemy_hp"] -= int(order["fleet"]["warship"]) * 32
+		battle["naval_hp"] -= int(city["fleet"]["warship"]) * 23
+		if float(battle["naval_enemy_hp"]) <= 0:
+			city["fleet"]["warship"] = 0
+			order["fleet"]["warship"] = maxi(1, ceili(float(battle["naval_hp"]) / 100))
+			battle["stage"] = "land"
+			revision += 1
+		elif float(battle["naval_hp"]) <= 0:
+			finish_battle(battle, false)
+	else:
+		var offense = {"guard": .9, "advance": 1.4, "flank": 1.15}[battle["tactic"]]
+		var defense = {"guard": .65, "advance": 1.2, "flank": .85}[battle["tactic"]]
+		var attacking_power = power(order["units"])
+		for unit in order["units"]:
+			var contribution = power([unit])
+			if unit["type"] == "catapult":
+				attacking_power += (
+					contribution * (.30 + .10 * building_level(int(battle["target"]), "walls"))
+				)
+			elif unit["type"] == "cavalry" and battle["tactic"] == "flank":
+				attacking_power += contribution * .35
+		battle["enemy_hp"] -= attacking_power * offense * .8
+		battle["player_hp"] -= power(city["units"]) * defense * .7
+		if float(battle["enemy_hp"]) <= 0 or float(battle["player_hp"]) <= 0:
+			finish_battle(battle, float(battle["player_hp"]) > 0)
+	return true
+
+
+func finish_battle(battle: Dictionary, won: bool) -> void:
+	if battle["over"]:
+		return
+	battle["over"] = true
+	battle["won"] = won
+	var order = order_by_id(int(battle["order_id"]))
+	if order.is_empty():
+		return
+	var city: Dictionary = state["cities"][int(battle["target"])]
+	if won:
+		city["owner"] = "player"
+		city["loyalty"] = 62
+		city["jobs"] = []
+		city["units"] = order["units"].duplicate(true)
+		if (
+			float(battle["player_hp"]) < float(battle["player_max"]) * .45
+			and not city["units"].is_empty()
+		):
+			city["units"][0]["count"] = maxi(1, int(city["units"][0]["count"]) - 1)
+		dock_fleet(order, int(battle["target"]))
+		log_event("%s已并入灰松版图。" % city["name"])
+	else:
+		# Surviving troops retreat along their original route and remain represented on the map.
+		var survivors = float(battle["player_hp"]) > 0
+		if battle["stage"] == "sea":
+			survivors = float(battle["naval_hp"]) > 0
+			order["fleet"]["warship"] = maxi(0, ceili(float(battle["naval_hp"]) / 100))
+		if survivors and owned(int(order["source"])):
+			order["points"].reverse()
+			order["target"] = order["source"]
+			order["fleet_port"] = order["source"]
+			order["elapsed"] = 0.0
+			order["status"] = "marching"
+			log_event("部队沿原路撤回。")
+			save()
+			return
+		log_event("对%s的进攻失败，出征部队损失。" % city["name"])
+	order["status"] = "done"
+	revision += 1
+	save()
+
+
+func advance_day() -> void:
+	for i in range(state["cities"].size()):
+		var city: Dictionary = state["cities"][i]
+		if city["owner"] == "player":
+			var income = city_income(i)
+			for resource in income:
+				state["resources"][resource] = maxi(
+					0, int(state["resources"][resource]) + int(income[resource])
+				)
+			city["population"] = mini(population_capacity(i), int(city["population"]) + 12)
+		elif int(state["day"]) % 4 == 0 and unit_count(city["units"]) < 7:
+			var available = ["militia", "shield", "archer"]
+			if building_level(i, "barracks") >= 2:
+				available.append_array(["raider", "cavalry", "catapult"])
+			add_unit(city["units"], available[(i + int(state["day"]) / 4) % available.size()], 1)
+	advance_market()
+	revision += 1
+	save()
+
+
+func place_building(city_id: int, type: String, point: Vector2, rotation_value: float) -> String:
+	if not owned(city_id):
+		return "只能建设本国领地。"
+	if not BUILDINGS.has(type):
+		return "建筑不存在。"
+	var city: Dictionary = state["cities"][city_id]
+	var error = Land.construction_error(city, type, point)
+	if not error.is_empty():
+		return error
+	var index = city["lots"].size()
+	city["lots"].append(
+		{
+			"type": "empty",
+			"planned_type": type,
+			"level": 0,
+			"position": [point.x, point.y],
+			"rotation": rotation_value
+		}
+	)
+	error = construct(city_id, index, type)
+	if not error.is_empty():
+		city["lots"].pop_back()
+	return error
+
+
+func add_road(city_id: int, start: Vector2, finish: Vector2) -> String:
+	if not owned(city_id):
+		return "只能建设本国道路。"
+	var length = start.distance_to(finish)
+	if length < 2 or length > 90:
+		return "道路长度需要在 2 至 90 米之间。"
+	var city: Dictionary = state["cities"][city_id]
+	for i in range(ceili(length) + 1):
+		var point = start.lerp(finish, float(i) / ceili(length))
+		if absf(point.x) > Land.limit(city) or absf(point.y) > Land.limit(city):
+			return "道路超出辖区。"
+		if not Land.trees_in(city, point, .6).is_empty():
+			return "道路上有林木，请先伐木开荒。"
+		if Land.water_distance(city, point) < 1:
+			return "道路不能穿过水域。"
+		if Land.wall_distance(point, city) < 1.2:
+			var gateway = false
+			for gate in Land.gates(city, true):
+				if point.distance_to(gate) < 3.2:
+					gateway = true
+			if not gateway:
+				return "穿越城墙的道路需要经过城门。"
+	var cost = {"gold": ceili(length * .4), "wood": ceili(length * .15)}
+	if not affordable(cost):
+		return "修路资源不足。"
+	pay(cost)
+	city["roads"].append([[start.x, start.y], [finish.x, finish.y]])
+	log_event(city["name"] + "修建了新道路。")
+	save()
+	return ""
+
+
+const EXPANSIONS = [
+	{"gold": 420, "wood": 220, "iron": 60, "seconds": 90.0},
+	{"gold": 900, "wood": 420, "iron": 150, "seconds": 150.0}
+]
+
+
+func expand_city(city_id: int) -> String:
+	if not owned(city_id):
+		return "只能拓建本国城池。"
+	var city: Dictionary = state["cities"][city_id]
+	var stage = int(city.get("expansion_stage", 0))
+	if stage >= EXPANSIONS.size():
+		return "已完成全部拓建。"
+	if city["jobs"].any(func(job): return job["kind"] == "expansion"):
+		return "本城正在拓建。"
+	var cost: Dictionary = EXPANSIONS[stage]
+	if not affordable(cost):
+		return "拓建资源不足。"
+	pay(cost)
+	var trees: Array = []
+	var r = 73.0 + stage * 24.0
+	for tree in Land.forest(city):
+		var point: Vector2 = tree["point"]
+		if (
+			absf(maxf(absf(point.x), absf(point.y)) - r) < 4
+			and not tree["id"] in city["cleared_trees"]
+		):
+			trees.append(tree["id"])
+	city["jobs"].append(
+		{
+			"kind": "expansion",
+			"stage": stage + 1,
+			"trees": trees,
+			"wall_cleared": false,
+			"remaining": cost["seconds"],
+			"duration": cost["seconds"]
+		}
+	)
+	log_event(city["name"] + "开始拓建，先清理墙线林木，再修筑城墙并开放辖区。")
+	save()
+	return ""
+
+
+func clear_land(city_id: int, point: Vector2) -> String:
+	if not owned(city_id):
+		return "只能在本国领地伐木。"
+	var city: Dictionary = state["cities"][city_id]
+	if absf(point.x) + 8 > Land.limit(city) or absf(point.y) + 8 > Land.limit(city):
+		return "开荒范围超出辖区，请先拓建。"
+	var trees = Land.trees_in(city, point, 8)
+	for job in city["jobs"]:
+		if job["kind"] == "clearing":
+			for id in job["trees"]:
+				trees.erase(id)
+	if trees.is_empty():
+		return "这里没有待清理的树木，或已安排伐木队。"
+	var duration = 5.0 + trees.size() * 2.0
+	city["jobs"].append(
+		{
+			"kind": "clearing",
+			"trees": trees,
+			"position": [point.x, point.y],
+			"remaining": duration,
+			"duration": duration
+		}
+	)
+	log_event("%s安排伐木开荒，清理%d棵树，完成获得%d木材。" % [city["name"], trees.size(), trees.size() * 6])
+	save()
+	return ""
+
+
+func diversify_city(city: Dictionary, index: int) -> void:
+	var rng = RandomNumberGenerator.new()
+	rng.seed = index * 7919 + 31
+	var capital = city["type"] == "capital"
+	var tier = 2 if capital else (1 if int(city["population"]) > 1200 else 0)
+	city["city_profile_v7"] = true
+	city["prosperity"] = ["荒凉边城", "发展城镇", "繁华王都"][tier]
+	var types: Array = ["hall", "housing", "farm", "barracks"]
+	if tier >= 1:
+		types.append_array(["market", "housing", "village"])
+	if tier == 2:
+		types.append_array(["housing", "market", "lumber", "mine", "housing"])
+	elif city["terrain"] == "森林":
+		types.append("lumber")
+	elif city["terrain"] == "丘陵":
+		types.append("mine")
+	if city["owner"] == "player":
+		for required in ["market", "barracks"]:
+			if not required in types:
+				types.append(required)
+	city["lots"] = []
+	for i in range(types.size()):
+		var base: Array = Land.INITIAL_POSITIONS[i % Land.INITIAL_POSITIONS.size()]
+		city["lots"].append(
+			{
+				"type": types[i],
+				"level": 2 if tier == 2 and i < 3 else 1,
+				"position": [base[0] + rng.randf_range(-3, 3), base[1] + rng.randf_range(-3, 3)],
+				"rotation": rng.randf_range(-.5, .5)
+			}
+		)
+	city["free_layout"] = true
+	city["roads"] = [
+		[[0, -14], [1, 0], [-2, 15], [-9, 29], [-22, 39]],
+		[[1, 0], [17, 4], [30, 18], [34, 30]],
+		[[-2, 15], [-19, 20], [-31, 26]],
+		[[1, 0], [-17, -8], [-30, -10]]
+	]
+	city["population"] = [450, 1000, 2200][tier] + rng.randi_range(0, 250)
+
+
+func legacy_layout(source: Dictionary) -> Dictionary:
+	var city = source.duplicate(true)
+	city["lots"] = []
+	for type in ["hall", "housing", "housing", "farm", "market", "barracks"]:
+		city["lots"].append({"type": type, "level": 1})
+	for i in range(6):
+		city["lots"].append({"type": "empty", "level": 0})
+	if source["type"] == "capital":
+		city["lots"][6] = {"type": "lumber", "level": 1}
+		city["lots"][7] = {"type": "mine", "level": 1}
+	city["jobs"] = []
+	Land.prepare(city)
+	return city

@@ -1,0 +1,4 @@
+Quaternius Ultimate Animated Animal Pack, Horse model
+CC0 1.0 Universal https://creativecommons.org/publicdomain/zero/1.0/
+Author and original pack https://quaternius.com/packs/ultimateanimatedanimals.html
+GLB obtained from https://github.com/trebeljahr/quaternius-showcase/blob/main/public/glb/animals_pack/Horse.glb

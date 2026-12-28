@@ -1,0 +1,10 @@
+# Godot-generated files
+.godot/
+
+# Local screenshots and generated import metadata
+/*.jpg
+/*.jpg.import
+
+# Operating-system files
+.DS_Store
+Thumbs.db

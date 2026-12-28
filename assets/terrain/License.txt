@@ -1,0 +1,11 @@
+Poly Haven materials, licensed under CC0 1.0 Universal.
+Free for commercial use. Textures downloaded from the official Poly Haven CDN.
+https://polyhaven.com/license
+
+Aerial Grass Rock https://polyhaven.com/a/aerial_grass_rock
+Castle Brick Broken 06 https://polyhaven.com/a/castle_brick_broken_06
+Roof Tiles 14 https://polyhaven.com/a/roof_tiles_14
+Brown Mud Leaves 01 https://polyhaven.com/a/brown_mud_leaves_01
+grass_ground https://polyhaven.com/a/grass_ground
+cobblestone_floor_08 https://polyhaven.com/a/cobblestone_floor_08
+white_plaster_rough_02 https://polyhaven.com/a/white_plaster_rough_02
