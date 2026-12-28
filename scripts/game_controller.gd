@@ -51,8 +51,16 @@ var market_nation = ""
 var market_resource = "wood"
 var market_amount = 20
 var market_tariff = 10
+var national_tax_rate = 20
 var market_quote_label: Label
 var build_category = "all"
+var save_window: Window
+var save_list: VBoxContainer
+var save_status: Label
+var delete_slot_dialog: ConfirmationDialog
+var pending_delete_slot := 0
+var battle_result_overlay: Control
+var battle_result_order_id := -1
 
 
 func _ready() -> void:
@@ -69,9 +77,11 @@ func panel(parent: Control, rect: Rect2, color: Color = Color("#171d1c")) -> Pan
 	element.size = rect.size
 	var style = StyleBoxFlat.new()
 	style.bg_color = color
-	style.border_color = Color("#685c45")
+	style.border_color = Color("#3b504e")
 	style.set_border_width_all(1)
-	style.set_corner_radius_all(3)
+	style.set_corner_radius_all(8)
+	style.shadow_color = Color(0, 0, 0, .30)
+	style.shadow_size = 12
 	style.content_margin_left = 18
 	style.content_margin_right = 18
 	style.content_margin_top = 14
@@ -98,20 +108,23 @@ func label(
 func button(parent: Node, text: String, callback: Callable, accent: bool = false) -> Button:
 	var value = Button.new()
 	value.text = text
-	value.custom_minimum_size = Vector2(0, 36)
+	value.custom_minimum_size = Vector2(0, 40)
 	value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	value.add_theme_font_size_override("font_size", 13)
 	var style = StyleBoxFlat.new()
-	style.bg_color = Color("#8f754b") if accent else Color("#303530")
-	style.border_color = Color("#d8c18b") if accent else Color("#605d50")
+	style.bg_color = Color("#b38b52") if accent else Color("#26383a")
+	style.border_color = Color("#e2c98c") if accent else Color("#45605f")
 	style.set_border_width_all(1)
-	style.set_corner_radius_all(4)
+	style.set_corner_radius_all(6)
 	style.content_margin_left = 10
 	style.content_margin_right = 10
 	value.add_theme_stylebox_override("normal", style)
 	var hover = style.duplicate()
-	hover.bg_color = style.bg_color.lightened(.22)
+	hover.bg_color = style.bg_color.lightened(.14)
 	value.add_theme_stylebox_override("hover", hover)
+	var pressed = style.duplicate()
+	pressed.bg_color = style.bg_color.darkened(.12)
+	value.add_theme_stylebox_override("pressed", pressed)
 	var disabled = style.duplicate()
 	disabled.bg_color = Color("#272c2a")
 	disabled.border_color = Color("#45463e")
@@ -149,10 +162,10 @@ func make_interface() -> void:
 	root_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	layer.add_child(root_ui)
 	var background = ColorRect.new()
-	background.color = Color("#101514")
+	background.color = Color("#0b1215")
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root_ui.add_child(background)
-	var header = panel(root_ui, Rect2(18, 14, 1404, 72))
+	var header = panel(root_ui, Rect2(18, 14, 1404, 76), Color("#172527"))
 	var header_row = row(header, 24)
 	var identity = column(header_row, 0)
 	identity.custom_minimum_size.x = 265
@@ -168,13 +181,14 @@ func make_interface() -> void:
 	header_row.add_child(spacer)
 	var time_box = column(header_row, 1)
 	date_label = label(time_box, "", 14)
-	button(time_box, "保存王国", save_game)
-	var heading = panel(root_ui, Rect2(428, 98, 994, 62), Color("#242920"))
+	button(time_box, "存档管理", save_game)
+	var heading = panel(root_ui, Rect2(428, 98, 994, 62), Color("#1a292b"))
 	var heading_row = row(heading)
 	var heading_text = column(heading_row, 0)
 	section_title = label(heading_text, "", 20)
 	section_subtitle = label(heading_text, "", 11, Color("#9fb6b0"))
 	map = RealmMap.new()
+	panel(root_ui, Rect2(428, 172, 994, 640), Color("#091013"))
 	map.position = Vector2(428, 172)
 	map.size = Vector2(994, 640)
 	map.region_pressed.connect(on_region_clicked)
@@ -197,13 +211,13 @@ func make_interface() -> void:
 	scene_input.mouse_filter = Control.MOUSE_FILTER_STOP
 	scene_input.gui_input.connect(on_scene_input)
 	root_ui.add_child(scene_input)
-	var side_panel = panel(root_ui, Rect2(18, 98, 394, 714))
+	var side_panel = panel(root_ui, Rect2(18, 98, 394, 714), Color("#121e20"))
 	sidebar_scroll = ScrollContainer.new()
 	sidebar_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	side_panel.add_child(sidebar_scroll)
 	sidebar = column(sidebar_scroll, 10)
 	sidebar.custom_minimum_size.x = 344
-	var footer_panel = panel(root_ui, Rect2(18, 826, 1404, 58), Color("#222720"))
+	var footer_panel = panel(root_ui, Rect2(18, 826, 1404, 58), Color("#162325"))
 	footer = row(footer_panel, 12)
 	status_label = Label.new()
 	status_label.add_theme_font_size_override("font_size", 12)
@@ -215,11 +229,126 @@ func make_interface() -> void:
 func update_header() -> void:
 	for resource in metric_labels:
 		metric_labels[resource].text = str(int(sim.state["resources"][resource]))
-	date_label.text = "王国纪元 · 第 %d 天" % int(sim.state["day"])
+	var slot_name = "未保存" if sim.active_save_slot == 0 else "%d 号槽" % sim.active_save_slot
+	date_label.text = "王国纪元 · 第 %d 天 · %s" % [int(sim.state["day"]), slot_name]
 
 
 func save_game() -> void:
-	message("王国已保存。" if sim.save() else "保存失败，请检查存档目录。")
+	open_save_manager()
+
+
+func open_save_manager() -> void:
+	if save_window == null:
+		save_window = Window.new()
+		save_window.title = "王国存档"
+		save_window.size = Vector2i(760, 610)
+		save_window.min_size = Vector2i(680, 500)
+		save_window.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
+		save_window.close_requested.connect(save_window.hide)
+		root_ui.add_child(save_window)
+		var margin = MarginContainer.new()
+		margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		margin.add_theme_constant_override("margin_left", 24)
+		margin.add_theme_constant_override("margin_right", 24)
+		margin.add_theme_constant_override("margin_top", 18)
+		margin.add_theme_constant_override("margin_bottom", 18)
+		save_window.add_child(margin)
+		var content = column(margin, 12)
+		label(content, "王国存档", 24, Color("#efdfb9"))
+		label(content, "最多 8 个本机存档。自动保存会写入当前槽位。", 12, Color("#a9b8ad"))
+		var scroll = ScrollContainer.new()
+		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		content.add_child(scroll)
+		save_list = column(scroll, 8)
+		save_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		save_status = label(content, "", 12, Color("#c3cbb8"), true)
+		delete_slot_dialog = ConfirmationDialog.new()
+		delete_slot_dialog.title = "删除存档"
+		delete_slot_dialog.confirmed.connect(confirm_delete_slot)
+		save_window.add_child(delete_slot_dialog)
+	refresh_save_manager()
+	save_window.popup_centered()
+
+
+func refresh_save_manager() -> void:
+	if not is_instance_valid(save_list):
+		return
+	clear(save_list)
+	for entry in sim.list_save_slots():
+		var slot = int(entry["slot"])
+		var slot_row = row(save_list, 10)
+		var style_panel = PanelContainer.new()
+		style_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var style = StyleBoxFlat.new()
+		style.bg_color = Color("#252c28")
+		style.border_color = Color("#4d554b")
+		style.set_border_width_all(1)
+		style.set_corner_radius_all(3)
+		style.content_margin_left = 12
+		style.content_margin_right = 12
+		style.content_margin_top = 8
+		style.content_margin_bottom = 8
+		style_panel.add_theme_stylebox_override("panel", style)
+		slot_row.add_child(style_panel)
+		var line = row(style_panel, 10)
+		var details = column(line, 3)
+		details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var title = "存档 %02d" % slot
+		if slot == sim.active_save_slot:
+			title += "  ·  当前"
+		label(details, title, 14, Color("#e4d2a9"))
+		if bool(entry["exists"]):
+			var summary = "文件损坏，保存可覆盖" if not bool(entry.get("valid", true)) else "第 %d 天  ·  %s" % [int(entry.get("day", 1)), str(entry.get("city", "王国"))]
+			label(details, summary, 11, Color("#aab9ad"))
+			if bool(entry.get("valid", true)):
+				var load_button = button(line, "载入", load_slot_from_ui.bind(slot), true)
+				load_button.custom_minimum_size.x = 72
+			var overwrite_button = button(line, "覆盖保存", save_slot_from_ui.bind(slot))
+			overwrite_button.custom_minimum_size.x = 94
+			var delete_button = button(line, "删除", request_delete_slot.bind(slot))
+			delete_button.custom_minimum_size.x = 72
+		else:
+			label(details, "空槽位", 11, Color("#89998d"))
+			var create_button = button(line, "保存到此槽", save_slot_from_ui.bind(slot), true)
+			create_button.custom_minimum_size.x = 126
+	if sim.active_save_slot == 0:
+		save_status.text = "当前进度尚未关联存档，关闭窗口后仍可继续游玩。选择空槽保存后会启用自动保存。"
+	else:
+		save_status.text = "当前存档位于 %d 号槽。删除当前槽位后，运行中的进度会保留在内存中。" % sim.active_save_slot
+
+
+func save_slot_from_ui(slot: int) -> void:
+	if sim.save_slot(slot):
+		message("王国已保存到 %d 号槽。" % slot)
+	else:
+		message("保存失败，请检查存档目录。")
+	refresh_save_manager()
+
+
+func load_slot_from_ui(slot: int) -> void:
+	if not sim.load_slot(slot):
+		save_status.text = "无法载入该存档，文件内容无效。"
+		return
+	city_id = int(sim.state["selected"])
+	selected_lot = -1
+	show_world()
+	save_window.hide()
+	message("已载入 %d 号存档。" % slot)
+
+
+func request_delete_slot(slot: int) -> void:
+	pending_delete_slot = slot
+	delete_slot_dialog.dialog_text = "确定删除 %d 号存档吗？此操作无法撤销。" % slot
+	delete_slot_dialog.popup_centered()
+
+
+func confirm_delete_slot() -> void:
+	if sim.delete_slot(pending_delete_slot):
+		message("已删除 %d 号存档。" % pending_delete_slot)
+	else:
+		message("存档删除失败。")
+	refresh_save_manager()
 
 
 func message(text: String) -> void:
@@ -232,7 +361,7 @@ func footer_actions() -> void:
 	if status_label.get_parent() != null:
 		status_label.get_parent().remove_child(status_label)
 	clear(footer)
-	if mode != "world" or route_source >= 0:
+	if mode != "world" and mode != "battle" or route_source >= 0:
 		button(footer, "返回世界地图", show_world)
 	if mode == "city":
 		var city: Dictionary = sim.state["cities"][city_id]
@@ -241,11 +370,13 @@ func footer_actions() -> void:
 		status_label.text = "左键拖动画面 · 单击选择 · 右键旋转 · 滚轮缩放"
 	else:
 		status_label.text = "" if sim.state["logs"].is_empty() else sim.state["logs"][0]
-	button(footer, "返回管理" if market_open else "资源与市场", toggle_market, market_open)
+	if mode != "battle":
+		button(footer, "返回管理" if market_open else "资源与市场", toggle_market, market_open)
 	footer.add_child(status_label)
 
 
 func show_world() -> void:
+	dismiss_battle_result()
 	left_drag_active = false
 	left_dragging = false
 	panning = false
@@ -271,6 +402,7 @@ func show_world() -> void:
 
 
 func open_city(id: int) -> void:
+	dismiss_battle_result()
 	left_drag_active = false
 	left_dragging = false
 	panning = false
@@ -537,6 +669,7 @@ func toggle_market() -> void:
 				market_nation = faction["id"]
 				break
 	market_tariff = int(sim.state["trade"]["tariff"])
+	national_tax_rate = int(sim.state["tax"]["rate"])
 	footer_actions()
 	refresh_sidebar()
 
@@ -561,7 +694,7 @@ func update_market_quote() -> void:
 		return
 	var buying = sim.market_quote(market_nation, market_resource, true, market_amount)
 	var selling = sim.market_quote(market_nation, market_resource, false, market_amount)
-	market_quote_label.text = "买入 %d 金（关税 %d） · 卖出实收 %d 金" % [int(buying["total"]), int(buying["duty"]), int(selling["total"])]
+	market_quote_label.text = "买入 %d 金（含本国关税 %d） · 卖出入账 %d 金" % [int(buying["total"]), int(buying["duty"]), int(selling["total"])]
 
 
 func update_market_tariff(value: float) -> void:
@@ -571,6 +704,16 @@ func update_market_tariff(value: float) -> void:
 func apply_market_tariff() -> void:
 	sim.set_tariff(market_tariff)
 	message("已调整本国商贸关税。")
+	refresh_sidebar()
+
+
+func update_national_tax_rate(value: float) -> void:
+	national_tax_rate = int(value)
+
+
+func apply_national_tax_rate() -> void:
+	sim.set_tax_rate(national_tax_rate)
+	message("已调整本国居民税率。")
 	refresh_sidebar()
 
 
@@ -592,6 +735,19 @@ func market_sidebar() -> void:
 	label(sidebar, "国库库存与每日城池产出", 15, Color("#d4c5a5"))
 	for resource in names:
 		label(sidebar, "%s  %d    每日 %+d" % [names[resource], int(sim.state["resources"][resource]), int(income[resource])], 13)
+	label(sidebar, "财政与税制", 17, Color("#efdfb9"))
+	label(sidebar, "居民税率 %d%%  ·  上日征收 %d 金" % [int(sim.state["tax"]["rate"]), int(sim.state["tax"]["last_revenue"])], 13)
+	label(sidebar, "税基按人口与议政厅等级计算。超过 20% 后人口增长变慢，超过 25% 后民心每日下降。", 12, Color("#9fb7ae"), true)
+	var tax_row = row(sidebar)
+	var resident_tax = SpinBox.new()
+	resident_tax.min_value = 0
+	resident_tax.max_value = 30
+	resident_tax.step = 5
+	resident_tax.value = int(sim.state["tax"]["rate"])
+	resident_tax.custom_minimum_size.x = 100
+	tax_row.add_child(resident_tax)
+	resident_tax.value_changed.connect(update_national_tax_rate)
+	button(tax_row, "调整居民税", apply_national_tax_rate)
 	label(sidebar, "国际贸易", 17, Color("#efdfb9"))
 	var nation_selector = OptionButton.new()
 	nation_selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -635,9 +791,9 @@ func market_sidebar() -> void:
 	var actions = row(sidebar)
 	button(actions, "买入", perform_trade.bind(true), true)
 	button(actions, "出售", perform_trade.bind(false))
-	label(sidebar, "本国商贸关税", 16, Color("#efdfb9"))
-	label(sidebar, "当前 %d%% · 上日商贸税收 %d 金" % [int(sim.state["trade"]["tariff"]), int(sim.state["trade"]["last_revenue"])], 13)
-	label(sidebar, "关税对民间贸易征收，税率提高会减少民间贸易量。" , 12, Color("#9fb7ae"), true)
+	label(sidebar, "本国进口关税", 16, Color("#efdfb9"))
+	label(sidebar, "当前 %d%% · 上日关税收入 %d 金" % [int(sim.state["trade"]["tariff"]), int(sim.state["trade"]["last_revenue"])], 13)
+	label(sidebar, "购入外国物资时按本国税率计入报价。税率升高会减少民间贸易量。", 12, Color("#9fb7ae"), true)
 	var tariff_row = row(sidebar)
 	var tariff = SpinBox.new()
 	tariff.min_value = 0
@@ -686,7 +842,7 @@ func overview_sidebar() -> void:
 	section_title_row(sidebar, "每日产出", "当地净产量")
 	var income = sim.city_income(city_id)
 	var first = row(sidebar, 8)
-	information_card(first, "金币", "%+d" % int(income["gold"]), "")
+	information_card(first, "金币", "%+d" % int(income["gold"]), "其中居民税 %d" % int(income["tax"]))
 	information_card(first, "粮食", "%+d" % int(income["food"]), "")
 	var second = row(sidebar, 8)
 	information_card(second, "木材", "%+d" % int(income["wood"]), "")
@@ -1259,6 +1415,7 @@ func send_order() -> void:
 
 
 func open_battle(battle: Dictionary) -> void:
+	dismiss_battle_result()
 	left_drag_active = false
 	left_dragging = false
 	panning = false
@@ -1326,9 +1483,8 @@ func battle_sidebar() -> void:
 		sidebar.add_child(bar)
 		battle_bars.append({"bar": bar, "side": side, "number": number})
 	if battle["over"]:
-		label(sidebar, "城池已归入王国" if battle["won"] else "远征结束", 20, Color("#e3ca92"))
-		button(sidebar, "查看城池", open_city.bind(int(battle["target"])), true)
-		button(sidebar, "返回地图", show_world)
+		label(sidebar, "战斗结算已生成", 18, Color("#e3ca92"))
+		label(sidebar, "请查看中央结算卡片，选择下一步。", 12, Color("#9fb8b2"), true)
 	else:
 		label(sidebar, "舰炮自动交战，击败敌舰后登陆作战。" if naval else "驻军与远征军实时交战。", 13, Color("#aac0b5"), true)
 		var order = sim.order_by_id(int(battle["order_id"]))
@@ -1354,6 +1510,108 @@ func set_tactic(tactic: String) -> void:
 func retreat() -> void:
 	sim.finish_battle(active_battle, false)
 	refresh_sidebar()
+	show_battle_result(active_battle)
+
+
+func dismiss_battle_result() -> void:
+	if is_instance_valid(battle_result_overlay):
+		battle_result_overlay.queue_free()
+	battle_result_overlay = null
+	battle_result_order_id = -1
+
+
+func show_battle_result(battle: Dictionary) -> void:
+	if battle.is_empty() or not bool(battle.get("over", false)):
+		return
+	var order_id = int(battle.get("order_id", -1))
+	if is_instance_valid(battle_result_overlay) and battle_result_order_id == order_id:
+		return
+	dismiss_battle_result()
+	battle_result_order_id = order_id
+	battle_result_overlay = Control.new()
+	battle_result_overlay.name = "BattleResultOverlay"
+	battle_result_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	battle_result_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	root_ui.add_child(battle_result_overlay)
+	var dim = ColorRect.new()
+	dim.color = Color(0.02, 0.05, 0.06, .82)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	battle_result_overlay.add_child(dim)
+	var center = CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	battle_result_overlay.add_child(center)
+	var card = PanelContainer.new()
+	card.custom_minimum_size = Vector2(700, 500)
+	var card_style = StyleBoxFlat.new()
+	card_style.bg_color = Color("#17282a")
+	card_style.border_color = Color("#d1ad68")
+	card_style.set_border_width_all(2)
+	card_style.set_corner_radius_all(12)
+	card_style.shadow_color = Color(0, 0, 0, .55)
+	card_style.shadow_size = 28
+	card.add_theme_stylebox_override("panel", card_style)
+	center.add_child(card)
+	var margin = MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 34)
+	margin.add_theme_constant_override("margin_right", 34)
+	margin.add_theme_constant_override("margin_top", 30)
+	margin.add_theme_constant_override("margin_bottom", 28)
+	card.add_child(margin)
+	var body = column(margin, 14)
+	var target: Dictionary = sim.state["cities"][int(battle["target"])]
+	var won = bool(battle["won"])
+	var title = label(body, "战斗胜利" if won else "远征失败", 32, Color("#e8d18f") if won else Color("#e2a18e"))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var subtitle = label(body, ("%s 已纳入灰松王国版图" if won else "部队未能突破 %s 的防线") % target["name"], 16, Color("#d5e0d2"))
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var divider = HSeparator.new()
+	divider.add_theme_constant_override("separation", 10)
+	body.add_child(divider)
+	var result_row = row(body, 12)
+	var stage_text = "海上交锋 · 登陆战" if battle.get("stage", "land") == "sea" else "城下攻防战"
+	result_card(result_row, "战场", stage_text, target["name"])
+	var player_ratio = clampf(float(battle.get("player_hp", 0)) / maxf(1.0, float(battle.get("player_max", 1))), 0.0, 1.0)
+	var enemy_ratio = clampf(float(battle.get("enemy_hp", 0)) / maxf(1.0, float(battle.get("enemy_max", 1))), 0.0, 1.0)
+	result_card(result_row, "我方战力", "%d%%" % int(player_ratio * 100.0), "结算后保留")
+	result_card(result_row, "守军战力", "%d%%" % int(enemy_ratio * 100.0), "结算后剩余")
+	var order = sim.order_by_id(order_id)
+	var supply_text = "粮草供应正常"
+	if not order.is_empty() and not bool(order.get("supplied", true)):
+		supply_text = "远征中曾断粮，攻击力受到影响"
+	label(body, supply_text, 13, Color("#e6ad8d") if "断粮" in supply_text else Color("#9fc7ae"), true)
+	var note = "城池现在可以进入建设与驻军管理。" if won else "残部已撤回原路线，地图上的行军状态会继续更新。"
+	label(body, note, 13, Color("#aabbb1"), true)
+	var actions = row(body, 12)
+	var return_button = button(actions, "返回世界地图", show_world, true)
+	return_button.custom_minimum_size.y = 48
+	if won:
+		var city_button = button(actions, "查看城池", open_city.bind(int(battle["target"])))
+		city_button.custom_minimum_size.y = 48
+
+
+func result_card(parent: Node, title: String, value: String, detail: String) -> void:
+	var card = PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var style = StyleBoxFlat.new()
+	style.bg_color = Color("#21383a")
+	style.border_color = Color("#3d5d5d")
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(6)
+	style.content_margin_left = 12
+	style.content_margin_right = 12
+	style.content_margin_top = 12
+	style.content_margin_bottom = 12
+	card.add_theme_stylebox_override("panel", style)
+	parent.add_child(card)
+	var content = column(card, 5)
+	var heading = label(content, title, 11, Color("#96b0aa"))
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var main = label(content, value, 17, Color("#f0d596"))
+	main.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var caption = label(content, detail, 11, Color("#aab9ae"))
+	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 
 
 func update_dynamic() -> void:
@@ -1430,6 +1688,7 @@ func _process(delta: float) -> void:
 				scene.battle_pulse(battle)
 			if battle["over"]:
 				refresh_sidebar()
+				show_battle_result(battle)
 	if sim.revision != previous_revision:
 		previous_revision = sim.revision
 		update_header()

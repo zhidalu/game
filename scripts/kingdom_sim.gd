@@ -5,6 +5,7 @@ const WORLD = preload("res://scripts/world_data.gd").DATA
 const SAVE_PATH = "user://archipelago_v9.json"
 const LEGACY_SAVE_PATH = "user://archipelago_v7.json"
 const OLDER_SAVE_PATH = "user://archipelago_v3.json"
+const SAVE_SLOT_COUNT = 8
 const DAY_SECONDS = 60.0
 const BUILDINGS = {
 	"hall":
@@ -149,6 +150,7 @@ var state: Dictionary
 var revision = 0
 var route_graph: Dictionary = {}
 var notice = ""
+var active_save_slot := 1
 
 
 func _init() -> void:
@@ -227,7 +229,8 @@ func generate_initial_state() -> Dictionary:
 		"selected": WORLD["start"],
 		"logs": ["三大陆三十国。灰松诸城迎来新王。"],
 		"ai_day": 0,
-		"trade": initial_trade()
+		"trade": initial_trade(),
+		"tax": {"rate": 20, "last_revenue": 0}
 	}
 
 
@@ -248,7 +251,12 @@ func initial_trade() -> Dictionary:
 			"index": number
 		}
 		number += 1
-	return {"nations": nations, "tariff": 10, "last_revenue": 0, "prices": {"food": 2.0, "wood": 3.0, "iron": 5.0}}
+	return {
+		"nations": nations,
+		"tariff": 10,
+		"last_revenue": 0,
+		"prices": {"food": 2.0, "wood": 3.0, "iron": 5.0}
+	}
 
 
 func market_quote(nation_id: String, resource: String, buying: bool, amount: int) -> Dictionary:
@@ -260,8 +268,9 @@ func market_quote(nation_id: String, resource: String, buying: bool, amount: int
 	var scarcity = clampf(1.35 - float(stock) / 1000.0, .65, 1.5)
 	var unit_price = float(state["trade"]["prices"][resource]) * scarcity
 	var base = maxi(1, ceili(unit_price * amount * (1.0 if buying else .8)))
-	var duty = ceili(base * float(nation["tariff"]) / 100.0)
-	return {"base": base, "duty": duty, "total": base + duty if buying else maxi(0, base - duty)}
+	var rate = int(state["trade"]["tariff"]) if buying else int(nation["tariff"])
+	var duty = ceili(base * float(rate) / 100.0)
+	return {"base": base, "duty": duty, "total": base + duty if buying else base}
 
 
 func trade_resource(nation_id: String, resource: String, buying: bool, amount: int) -> String:
@@ -277,9 +286,10 @@ func trade_resource(nation_id: String, resource: String, buying: bool, amount: i
 		if int(state["resources"]["gold"]) < int(quote["total"]):
 			return "国库金币不足。"
 		state["resources"]["gold"] -= int(quote["total"])
+		state["resources"]["gold"] += int(quote["duty"])
 		state["resources"][resource] += amount
 		nation["stock"][resource] -= amount
-		nation["gold"] += int(quote["total"])
+		nation["gold"] += int(quote["base"])
 	else:
 		if int(state["resources"][resource]) < amount:
 			return "本国库存不足。"
@@ -299,6 +309,12 @@ func trade_resource(nation_id: String, resource: String, buying: bool, amount: i
 func set_tariff(rate: int) -> void:
 	state["trade"]["tariff"] = clampi(rate, 0, 50)
 	log_event("本国商贸关税调整为%d%%。" % int(state["trade"]["tariff"]))
+	save()
+
+
+func set_tax_rate(rate: int) -> void:
+	state["tax"]["rate"] = clampi(rate, 0, 30)
+	log_event("本国居民税率调整为%d%%。" % int(state["tax"]["rate"]))
 	save()
 
 
@@ -323,22 +339,25 @@ func advance_market() -> void:
 			nation["stock"][resource] = clampi(int(nation["stock"][resource]) + production - demand, 0, 1500)
 		nation["gold"] = mini(10000, int(nation["gold"]) + cities * 8)
 	var rate = int(trade["tariff"])
-	var merchant_volume = maxi(0, 100 - rate * 2)
+	var merchant_volume = maxi(0, 100 - int(rate * 0.8))
 	trade["last_revenue"] = int(merchant_volume * rate / 100)
 	state["resources"]["gold"] += int(trade["last_revenue"])
 
 
 func load_state() -> Dictionary:
 	var defaults = initial_state()
-	if "--test-isolated" in OS.get_cmdline_user_args():
-		return defaults
-	var source = SAVE_PATH if FileAccess.file_exists(SAVE_PATH) else LEGACY_SAVE_PATH
+	var source = save_slot_path(1)
+	if not FileAccess.file_exists(source):
+		source = SAVE_PATH if FileAccess.file_exists(SAVE_PATH) else LEGACY_SAVE_PATH
 	if not FileAccess.file_exists(source):
 		source = OLDER_SAVE_PATH
 	if not FileAccess.file_exists(source):
 		return defaults
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(source))
-	return normalize_state(parsed, defaults)
+	var normalized = normalize_state(parsed, defaults)
+	if source != save_slot_path(1):
+		write_save_slot(1, normalized)
+	return normalized
 
 
 func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
@@ -349,6 +368,19 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 	for key in defaults:
 		if not parsed.has(key):
 			parsed[key] = defaults[key]
+	if not parsed["tax"] is Dictionary:
+		parsed["tax"] = defaults["tax"].duplicate(true)
+	else:
+		parsed["tax"]["rate"] = clampi(int(parsed["tax"].get("rate", 20)), 0, 30)
+		parsed["tax"]["last_revenue"] = maxi(0, int(parsed["tax"].get("last_revenue", 0)))
+	if not parsed["trade"] is Dictionary:
+		parsed["trade"] = defaults["trade"].duplicate(true)
+	else:
+		for key in defaults["trade"]:
+			if not parsed["trade"].has(key):
+				parsed["trade"][key] = defaults["trade"][key].duplicate(true) if defaults["trade"][key] is Dictionary else defaults["trade"][key]
+		parsed["trade"]["tariff"] = clampi(int(parsed["trade"].get("tariff", 10)), 0, 50)
+		parsed["trade"]["last_revenue"] = maxi(0, int(parsed["trade"].get("last_revenue", 0)))
 	for i in range(parsed["cities"].size()):
 		# Each city owns all nested mutable arrays after loading.
 		parsed["cities"][i] = parsed["cities"][i].duplicate(true)
@@ -387,6 +419,9 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 				parsed["cities"][i][key] = defaults["cities"][i][key]
 		Land.prepare(parsed["cities"][i])
 		Land.prepare_forest(parsed["cities"][i])
+		parsed["cities"][i]["name"] = WORLD["regions"][i]["name"]
+		parsed["cities"][i]["type"] = parsed["cities"][i].get("type", WORLD["regions"][i]["type"])
+	normalize_capitals(parsed["cities"])
 	for order in parsed.get("orders", []):
 		if not order is Dictionary:
 			continue
@@ -403,19 +438,148 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 	return parsed
 
 
+func normalize_capitals(cities: Array) -> void:
+	for faction in WORLD["factions"]:
+		var owner = str(faction["id"])
+		var owned_indices: Array[int] = []
+		var capital_candidates: Array[int] = []
+		for i in range(cities.size()):
+			if cities[i]["owner"] != owner:
+				continue
+			owned_indices.append(i)
+			if cities[i].get("type", "town") == "capital":
+				capital_candidates.append(i)
+		if owned_indices.is_empty():
+			continue
+		var chosen = -1
+		if owner == "player" and int(WORLD["start"]) in owned_indices:
+			chosen = int(WORLD["start"])
+		else:
+			for index in WORLD["capitals"]:
+				var preferred = int(index)
+				if preferred in capital_candidates and WORLD["regions"][preferred]["owner"] == owner:
+					chosen = preferred
+					break
+		if chosen < 0 and not capital_candidates.is_empty():
+			chosen = capital_candidates[0]
+		if chosen < 0:
+			chosen = owned_indices[0]
+		for index in owned_indices:
+			cities[index]["type"] = "capital" if index == chosen else "town"
+
+
 func save() -> bool:
-	if "--test-isolated" in OS.get_cmdline_user_args():
+	if active_save_slot == 0:
 		return true
-	var file = FileAccess.open(SAVE_PATH + ".tmp", FileAccess.WRITE)
+	return save_slot(active_save_slot)
+
+
+func save_root() -> String:
+	return "user://test_save_slots" if "--test-isolated" in OS.get_cmdline_user_args() else "user://save_slots"
+
+
+func save_slot_path(slot: int) -> String:
+	return "%s/slot_%d.json" % [save_root(), slot]
+
+
+func save_slot(slot: int) -> bool:
+	if slot < 1 or slot > SAVE_SLOT_COUNT:
+		return false
+	if not write_save_slot(slot, state):
+		return false
+	active_save_slot = slot
+	return true
+
+
+func write_save_slot(slot: int, save_data: Dictionary) -> bool:
+	if slot < 1 or slot > SAVE_SLOT_COUNT:
+		return false
+	var root = save_root()
+	var absolute_root = ProjectSettings.globalize_path(root)
+	var make_directory = DirAccess.make_dir_recursive_absolute(absolute_root)
+	if make_directory != OK and make_directory != ERR_ALREADY_EXISTS:
+		return false
+	var destination_path = save_slot_path(slot)
+	var temporary_path = destination_path + ".tmp"
+	var file = FileAccess.open(temporary_path, FileAccess.WRITE)
 	if file == null:
 		return false
-	file.store_string(JSON.stringify(state))
+	file.store_string(JSON.stringify(save_data))
 	file.close()
-	var destination = ProjectSettings.globalize_path(SAVE_PATH)
-	var temporary = ProjectSettings.globalize_path(SAVE_PATH + ".tmp")
-	if FileAccess.file_exists(SAVE_PATH):
+	var destination = ProjectSettings.globalize_path(destination_path)
+	var temporary = ProjectSettings.globalize_path(temporary_path)
+	var previous = destination + ".previous"
+	if FileAccess.file_exists(destination_path):
 		DirAccess.copy_absolute(destination, destination + ".bak")
-	return DirAccess.rename_absolute(temporary, destination) == OK
+		if FileAccess.file_exists(previous):
+			DirAccess.remove_absolute(previous)
+		if DirAccess.rename_absolute(destination, previous) != OK:
+			DirAccess.remove_absolute(temporary)
+			return false
+	if DirAccess.rename_absolute(temporary, destination) != OK:
+		if FileAccess.file_exists(previous):
+			DirAccess.rename_absolute(previous, destination)
+		DirAccess.remove_absolute(temporary)
+		return false
+	if FileAccess.file_exists(previous):
+		DirAccess.remove_absolute(previous)
+	return true
+
+
+func list_save_slots() -> Array[Dictionary]:
+	var slots: Array[Dictionary] = []
+	for slot in range(1, SAVE_SLOT_COUNT + 1):
+		var path = save_slot_path(slot)
+		var entry: Dictionary = {"slot": slot, "exists": FileAccess.file_exists(path)}
+		if entry["exists"]:
+			var parsed = JSON.parse_string(FileAccess.get_file_as_string(path))
+			if parsed is Dictionary and int(parsed.get("version", 0)) == 3 and parsed.get("cities", []) is Array and parsed["cities"].size() == WORLD["regions"].size():
+				entry["valid"] = true
+				entry["day"] = int(parsed.get("day", 1))
+				var selected = clampi(int(parsed.get("selected", WORLD["start"])), 0, WORLD["regions"].size() - 1)
+				entry["city"] = str(parsed["cities"][selected].get("name", "王国")) if parsed["cities"][selected] is Dictionary else "王国"
+			else:
+				entry["valid"] = false
+		else:
+			entry["valid"] = true
+		slots.append(entry)
+	return slots
+
+
+func load_slot(slot: int) -> bool:
+	if slot < 1 or slot > SAVE_SLOT_COUNT:
+		return false
+	var path = save_slot_path(slot)
+	if not FileAccess.file_exists(path):
+		return false
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not parsed is Dictionary or int(parsed.get("version", 0)) != 3:
+		return false
+	if not parsed.get("cities", []) is Array or parsed["cities"].size() != WORLD["regions"].size():
+		return false
+	var loaded = normalize_state(parsed, initial_state())
+	state = loaded
+	active_save_slot = slot
+	revision += 1
+	return true
+
+
+func delete_slot(slot: int) -> bool:
+	if slot < 1 or slot > SAVE_SLOT_COUNT:
+		return false
+	var path = save_slot_path(slot)
+	if not FileAccess.file_exists(path):
+		return false
+	var result = DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	var backup_path = path + ".bak"
+	if FileAccess.file_exists(backup_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(backup_path))
+	var temporary_path = path + ".tmp"
+	if FileAccess.file_exists(temporary_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(temporary_path))
+	if result == OK and active_save_slot == slot:
+		active_save_slot = 0
+	return result == OK
 
 
 func log_event(text: String) -> void:
@@ -528,12 +692,15 @@ func population_capacity(city_id: int) -> int:
 
 func city_income(city_id: int) -> Dictionary:
 	var city: Dictionary = state["cities"][city_id]
-	var result = {"gold": 4 + int(city["population"]) / 150, "food": 0, "wood": 0, "iron": 0}
+	var hall_level = building_level(city_id, "hall")
+	var tax_rate = int(state.get("tax", {}).get("rate", 20))
+	var tax_base = int(city["population"]) / 150 + hall_level * 5
+	var loyalty_factor = 0.5 + float(city.get("loyalty", 100)) / 200.0
+	var tax_income = int(float(tax_base) * float(tax_rate) / 20.0 * loyalty_factor)
+	var result = {"gold": 4 + tax_income, "tax": tax_income, "food": 0, "wood": 0, "iron": 0}
 	for lot in city["lots"]:
 		var level = int(lot["level"])
 		match lot["type"]:
-			"hall":
-				result["gold"] += 5 * level
 			"market":
 				result["gold"] += 14 * level
 			"farm":
@@ -958,6 +1125,22 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 		consume_order_rations(order, unit_count(order["units"]))
 		order["battle_days_charged"] = 1
 	if won:
+		var previous_owner = str(city["owner"])
+		if city.get("type", "town") == "capital":
+			city["type"] = "town"
+			var successor = -1
+			var successor_population = -1
+			for i in range(state["cities"].size()):
+				var candidate: Dictionary = state["cities"][i]
+				if i == int(battle["target"]) or candidate["owner"] != previous_owner:
+					continue
+				var score = int(candidate["population"]) + building_level(i, "hall") * 500
+				if score > successor_population:
+					successor = i
+					successor_population = score
+			if successor >= 0:
+				state["cities"][successor]["type"] = "capital"
+				log_event("%s失去王都，迁都至%s。" % [owner_name(previous_owner), state["cities"][successor]["name"]])
 		city["owner"] = "player"
 		city["loyalty"] = 62
 		city["jobs"] = []
@@ -996,13 +1179,19 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 
 func advance_day() -> void:
 	var daily_income = {"gold": 0, "food": 0, "wood": 0, "iron": 0}
+	var daily_tax = 0
+	var tax_rate = int(state.get("tax", {}).get("rate", 20))
 	for i in range(state["cities"].size()):
 		var city: Dictionary = state["cities"][i]
 		if city["owner"] == "player":
 			var income = city_income(i)
 			for resource in daily_income:
 				daily_income[resource] += int(income[resource])
-			city["population"] = mini(population_capacity(i), int(city["population"]) + 12)
+			daily_tax += int(income["tax"])
+			var population_growth = maxi(0, 12 - maxi(0, tax_rate - 20))
+			city["population"] = mini(population_capacity(i), int(city["population"]) + population_growth)
+			if tax_rate > 25:
+				city["loyalty"] = maxi(0, int(city["loyalty"]) - ceili(float(tax_rate - 25) / 5.0))
 		elif int(state["day"]) % 4 == 0 and unit_count(city["units"]) < 7:
 			var available = ["militia", "shield", "archer"]
 			if building_level(i, "barracks") >= 2:
@@ -1021,6 +1210,7 @@ func advance_day() -> void:
 		log_event("国库粮食短缺%d，驻军城池民心各下降2。" % -available_food)
 	else:
 		state["resources"]["food"] = available_food
+	state["tax"]["last_revenue"] = daily_tax
 	consume_field_rations()
 	advance_market()
 	revision += 1

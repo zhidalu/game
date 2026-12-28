@@ -127,7 +127,7 @@ func _draw() -> void:
 		var p := o + Vector2(region["position"][0], region["position"][1]) * f
 		if not Rect2(Vector2(-30, -30), size + Vector2(60, 60)).has_point(p):
 			continue
-		var capital: bool = i in DATA["capitals"]
+		var capital: bool = region.get("type", "town") == "capital"
 		var s := 5.5 if capital else 3.3
 		if i == selected_region:
 			draw_arc(p, s + 7, 0, TAU, 32, Color("#f7d580"), 2, true)
