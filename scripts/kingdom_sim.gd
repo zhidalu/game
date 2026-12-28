@@ -20,7 +20,7 @@ const BUILDINGS = {
 	"mine":
 	{"name": "矿场", "gold": 48, "wood": 22, "iron": 0, "seconds": 22.0, "role": "每日增加 10 铁矿"},
 	"barracks":
-	{"name": "军营区", "gold": 60, "wood": 36, "iron": 12, "seconds": 24.0, "role": "解锁征兵，升级解锁精锐"},
+	{"name": "军营区", "gold": 60, "wood": 36, "iron": 12, "seconds": 24.0, "role": "提供征兵，2级开放骑兵和投石车，3级开放王家卫士"},
 	"walls":
 	{"name": "城防营", "gold": 70, "wood": 28, "iron": 25, "seconds": 26.0, "role": "每级增加 15% 守军防御"},
 	"village":
@@ -387,6 +387,19 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 				parsed["cities"][i][key] = defaults["cities"][i][key]
 		Land.prepare(parsed["cities"][i])
 		Land.prepare_forest(parsed["cities"][i])
+	for order in parsed.get("orders", []):
+		if not order is Dictionary:
+			continue
+		var has_supply_data = order.has("ration_reserve")
+		if not has_supply_data:
+			order["ration_reserve"] = 0
+		order["ration_legacy"] = bool(order.get("ration_legacy", not has_supply_data))
+		order["unfed_days"] = int(order.get("unfed_days", 0))
+		order["supplied"] = bool(order.get("supplied", true))
+		order["march_days_charged"] = int(order.get("march_days_charged", 0))
+		order["battle_days_charged"] = int(order.get("battle_days_charged", 0))
+		order["returning"] = bool(order.get("returning", false))
+		order["return_days_charged"] = int(order.get("return_days_charged", 0))
 	return parsed
 
 
@@ -637,77 +650,46 @@ func route_plan(source: int, target: int) -> Dictionary:
 	var cities: Array = state["cities"]
 	if target < 0 or target >= cities.size():
 		return {"error": "目标城市不存在。"}
-	var open: Array = [source]
-	var distances = {source: 0.0}
-	var previous: Dictionary = {}
-	while not open.is_empty():
-		var current = int(open[0])
-		for candidate in open:
-			if distances[candidate] < distances[current]:
-				current = int(candidate)
-		open.erase(current)
-		if current == target:
-			break
-		for edge in route_graph.get(current, []):
-			var other = int(edge["to"])
-			if other != target and cities[other]["owner"] != "player":
-				continue
-			var route: Dictionary = edge["route"]
-			if (
-				route["sea"]
-				and current != source
-				and (not previous.has(current) or not previous[current]["edge"]["route"]["sea"])
-			):
-				continue
-			# Ships depart only from the dispatch city. Inland armies first transfer to a friendly port.
-			if (
-				route["sea"]
-				and (
-					not (cities[source]["coastal"] or cities[source].get("river_access", false))
-					or building_level(source, "shipyard") == 0
-				)
-			):
-				continue
-			var points: Array = route["points"]
-			var length = 0.0
-			for i in range(1, points.size()):
-				length += Vector2(points[i][0], points[i][1]).distance_to(
-					Vector2(points[i - 1][0], points[i - 1][1])
-				)
-			var weight = length / (55.0 if route["sea"] else 35.0)
-			var cost = float(distances[current]) + weight
-			if cost < float(distances.get(other, INF)):
-				distances[other] = cost
-				previous[other] = {"from": current, "edge": edge}
-				if not other in open:
-					open.append(other)
-	if not distances.has(target):
-		return {"error": "航路或陆路尚未打通。跨大陆需从建有船坞的沿海城市出发，途中只能经过友方城市。"}
-	var chain: Array = []
-	var cursor = target
-	while cursor != source:
-		chain.push_front(previous[cursor]["edge"])
-		cursor = int(previous[cursor]["from"])
-	var path: Array = []
-	var segments: Array = []
-	var sea = false
-	var last_port = -1
-	for edge in chain:
-		var geometry: Array = edge["route"]["points"].duplicate(true)
-		if edge["reverse"]:
-			geometry.reverse()
-		path.append_array(geometry)
-		segments.append({"to": int(edge["to"]), "sea": edge["route"]["sea"]})
-		if edge["route"]["sea"]:
-			sea = true
-			last_port = int(edge["to"])
+	var selected_edge: Dictionary = {}
+	var selected_length = INF
+	var sea_route_blocked = false
+	for edge in route_graph.get(source, []):
+		if int(edge["to"]) != target:
+			continue
+		var route: Dictionary = edge["route"]
+		if route["sea"] and (
+			not (cities[source]["coastal"] or cities[source].get("river_access", false))
+			or not (cities[target]["coastal"] or cities[target].get("river_access", false))
+			or building_level(source, "shipyard") == 0
+		):
+			sea_route_blocked = true
+			continue
+		var points: Array = route["points"]
+		var length = 0.0
+		for i in range(1, points.size()):
+			length += Vector2(points[i][0], points[i][1]).distance_to(
+				Vector2(points[i - 1][0], points[i - 1][1])
+			)
+		if length < selected_length:
+			selected_edge = edge
+			selected_length = length
+	if selected_edge.is_empty():
+		if sea_route_blocked:
+			return {"error": "跨海或沿大河调兵，出发城必须有建成的港口，且两城都要临海或通航河流。"}
+		return {"error": "军队每次只能前往一座直接相邻的城池。先调到相邻城池，再继续行军。"}
+	var route: Dictionary = selected_edge["route"]
+	var path: Array = route["points"].duplicate(true)
+	if selected_edge["reverse"]:
+		path.reverse()
+	var sea = bool(route["sea"])
+	var duration = maxf(6.0, selected_length / (55.0 if sea else 35.0))
 	return {
 		"error": "",
 		"points": path,
-		"segments": segments,
+		"segments": [{"to": target, "sea": sea}],
 		"sea": sea,
-		"fleet_port": last_port,
-		"duration": maxf(6, float(distances[target])),
+		"fleet_port": target if sea else -1,
+		"duration": duration,
 		"source": source,
 		"target": target
 	}
@@ -738,9 +720,12 @@ func dispatch(source: int, target: int, allocations: Array) -> String:
 			return "运输船容量不足，每艘可搭载 6 支小队。"
 		if int(fleet["warship"]) < 1:
 			return "跨海出征需要至少 1 艘护航战船。"
-	var supply = maxi(8, ceili(float(plan["duration"]) * unit_count(army) * .08))
+	var march_days = maxi(1, ceili(float(plan["duration"]) / DAY_SECONDS))
+	var supply = unit_count(army) * (march_days + 2)
 	if int(state["resources"]["food"]) < supply:
-		return "行军粮草不足。"
+		return "出征至少预留%d粮（%d天行军、1天战斗和1天撤退），当前库存%d。" % [
+			supply, march_days, int(state["resources"]["food"])
+		]
 	state["resources"]["food"] -= supply
 	for i in range(allocations.size()):
 		city["units"][i]["count"] -= int(allocations[i])
@@ -760,6 +745,13 @@ func dispatch(source: int, target: int, allocations: Array) -> String:
 			"sea": plan["sea"],
 			"elapsed": 0.0,
 			"duration": plan["duration"],
+			"ration_reserve": supply,
+			"unfed_days": 0,
+			"supplied": true,
+			"march_days_charged": 0,
+			"battle_days_charged": 0,
+			"returning": false,
+			"return_days_charged": 0,
 			"status": "marching"
 		}
 	)
@@ -848,12 +840,25 @@ func tick(delta: float) -> void:
 
 
 func arrive(order: Dictionary) -> void:
+	if not bool(order.get("ration_legacy", false)):
+		var expected_days = maxi(1, ceili(float(order["duration"]) / DAY_SECONDS))
+		var charged_days = int(order.get("march_days_charged", 0))
+		if bool(order.get("returning", false)):
+			charged_days = int(order.get("return_days_charged", 0))
+		var remaining_days = maxi(0, expected_days - charged_days)
+		if remaining_days > 0:
+			consume_order_rations(order, unit_count(order["units"]) * remaining_days)
+		if bool(order.get("returning", false)):
+			order["return_days_charged"] = expected_days
+		else:
+			order["march_days_charged"] = expected_days
 	var target = int(order["target"])
 	var city: Dictionary = state["cities"][target]
 	if city["owner"] == "player":
 		for unit in order["units"]:
 			add_unit(city["units"], unit["type"], int(unit["level"]), int(unit["count"]))
 		dock_fleet(order, target)
+		settle_order_rations(order)
 		order["status"] = "done"
 		log_event("援军已抵达%s。" % city["name"])
 	else:
@@ -931,6 +936,8 @@ func battle_tick(battle: Dictionary, delta: float) -> bool:
 				)
 			elif unit["type"] == "cavalry" and battle["tactic"] == "flank":
 				attacking_power += contribution * .35
+		if not bool(order.get("supplied", true)):
+			attacking_power *= .7
 		battle["enemy_hp"] -= attacking_power * offense * .8
 		battle["player_hp"] -= power(city["units"]) * defense * .7
 		if float(battle["enemy_hp"]) <= 0 or float(battle["player_hp"]) <= 0:
@@ -947,6 +954,9 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 	if order.is_empty():
 		return
 	var city: Dictionary = state["cities"][int(battle["target"])]
+	if int(order.get("battle_days_charged", 0)) == 0:
+		consume_order_rations(order, unit_count(order["units"]))
+		order["battle_days_charged"] = 1
 	if won:
 		city["owner"] = "player"
 		city["loyalty"] = 62
@@ -958,6 +968,7 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 		):
 			city["units"][0]["count"] = maxi(1, int(city["units"][0]["count"]) - 1)
 		dock_fleet(order, int(battle["target"]))
+		settle_order_rations(order)
 		log_event("%s已并入灰松版图。" % city["name"])
 	else:
 		# Surviving troops retreat along their original route and remain represented on the map.
@@ -969,11 +980,14 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 			order["points"].reverse()
 			order["target"] = order["source"]
 			order["fleet_port"] = order["source"]
+			order["returning"] = true
+			order["return_days_charged"] = 0
 			order["elapsed"] = 0.0
 			order["status"] = "marching"
 			log_event("部队沿原路撤回。")
 			save()
 			return
+		settle_order_rations(order)
 		log_event("对%s的进攻失败，出征部队损失。" % city["name"])
 	order["status"] = "done"
 	revision += 1
@@ -981,23 +995,95 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 
 
 func advance_day() -> void:
+	var daily_income = {"gold": 0, "food": 0, "wood": 0, "iron": 0}
 	for i in range(state["cities"].size()):
 		var city: Dictionary = state["cities"][i]
 		if city["owner"] == "player":
 			var income = city_income(i)
-			for resource in income:
-				state["resources"][resource] = maxi(
-					0, int(state["resources"][resource]) + int(income[resource])
-				)
+			for resource in daily_income:
+				daily_income[resource] += int(income[resource])
 			city["population"] = mini(population_capacity(i), int(city["population"]) + 12)
 		elif int(state["day"]) % 4 == 0 and unit_count(city["units"]) < 7:
 			var available = ["militia", "shield", "archer"]
 			if building_level(i, "barracks") >= 2:
 				available.append_array(["raider", "cavalry", "catapult"])
 			add_unit(city["units"], available[(i + int(state["day"]) / 4) % available.size()], 1)
+	for resource in ["gold", "wood", "iron"]:
+		state["resources"][resource] = maxi(
+			0, int(state["resources"][resource]) + int(daily_income[resource])
+		)
+	var available_food = int(state["resources"]["food"]) + int(daily_income["food"])
+	if available_food < 0:
+		state["resources"]["food"] = 0
+		for city in state["cities"]:
+			if city["owner"] == "player" and unit_count(city["units"]) > 0:
+				city["loyalty"] = maxi(0, int(city["loyalty"]) - 2)
+		log_event("国库粮食短缺%d，驻军城池民心各下降2。" % -available_food)
+	else:
+		state["resources"]["food"] = available_food
+	consume_field_rations()
 	advance_market()
 	revision += 1
 	save()
+
+
+func consume_order_rations(order: Dictionary, amount: int) -> bool:
+	if amount <= 0:
+		return true
+	var remaining = amount
+	var reserve = int(order.get("ration_reserve", 0))
+	var from_reserve = mini(reserve, remaining)
+	order["ration_reserve"] = reserve - from_reserve
+	remaining -= from_reserve
+	var from_stock = mini(int(state["resources"]["food"]), remaining)
+	state["resources"]["food"] -= from_stock
+	remaining -= from_stock
+	var previous_supply = bool(order.get("supplied", true))
+	order["supplied"] = remaining == 0
+	if remaining == 0:
+		order["unfed_days"] = 0
+		if not previous_supply:
+			log_event("远征军已恢复粮草补给。")
+	else:
+		order["unfed_days"] = int(order.get("unfed_days", 0)) + 1
+		if previous_supply:
+			log_event("远征部队粮草不足，军队攻击力下降30%。")
+	return remaining == 0
+
+
+func consume_field_rations() -> void:
+	for order in state["orders"]:
+		if order["status"] not in ["marching", "battle"]:
+			continue
+		var daily_need = unit_count(order["units"])
+		if daily_need <= 0:
+			continue
+		if bool(order.get("ration_legacy", false)):
+			var available = int(state["resources"]["food"]) >= daily_need
+			if available:
+				state["resources"]["food"] -= daily_need
+			order["supplied"] = available
+			if not available:
+				order["unfed_days"] = int(order.get("unfed_days", 0)) + 1
+				if int(order["unfed_days"]) == 1:
+					log_event("旧存档远征军粮草不足，军队攻击力下降30%。")
+		else:
+			consume_order_rations(order, daily_need)
+		if order["status"] == "battle":
+			order["battle_days_charged"] = int(order.get("battle_days_charged", 0)) + 1
+		elif bool(order.get("returning", false)):
+			order["return_days_charged"] = int(order.get("return_days_charged", 0)) + 1
+		else:
+			order["march_days_charged"] = int(order.get("march_days_charged", 0)) + 1
+
+
+func settle_order_rations(order: Dictionary) -> void:
+	if bool(order.get("ration_legacy", false)):
+		return
+	var remaining = int(order.get("ration_reserve", 0))
+	if remaining > 0:
+		state["resources"]["food"] += remaining
+		order["ration_reserve"] = 0
 
 
 func place_building(city_id: int, type: String, point: Vector2, rotation_value: float) -> String:

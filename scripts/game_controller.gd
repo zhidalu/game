@@ -7,6 +7,8 @@ var sim: RefCounted
 var mode = "world"
 var city_id = 0
 var selected_lot = -1
+var selected_building_type = ""
+var route_supply_label: Label
 var placement_has_ground = false
 var city_tab = "overview"
 var route_source = -1
@@ -37,6 +39,10 @@ var build_point = Vector2.ZERO
 var road_start: Dictionary = {}
 var panning = false
 var orbiting = false
+var left_drag_start = Vector2.ZERO
+var left_drag_active = false
+var left_dragging = false
+const DRAG_THRESHOLD = 6.0
 var ui_clock = 0.0
 var save_clock = 0.0
 var previous_revision = -1
@@ -232,7 +238,7 @@ func footer_actions() -> void:
 		var city: Dictionary = sim.state["cities"][city_id]
 		if city["owner"] == "player":
 			button(footer, "从此城调兵", begin_route, true)
-		status_label.text = "左键选择建筑 · 中键平移 · 右键旋转 · 滚轮缩放"
+		status_label.text = "左键拖动画面 · 单击选择 · 右键旋转 · 滚轮缩放"
 	else:
 		status_label.text = "" if sim.state["logs"].is_empty() else sim.state["logs"][0]
 	button(footer, "返回管理" if market_open else "资源与市场", toggle_market, market_open)
@@ -240,6 +246,10 @@ func footer_actions() -> void:
 
 
 func show_world() -> void:
+	left_drag_active = false
+	left_dragging = false
+	panning = false
+	orbiting = false
 	scene.set_process(false)
 	mode = "world"
 	market_open = false
@@ -261,6 +271,10 @@ func show_world() -> void:
 
 
 func open_city(id: int) -> void:
+	left_drag_active = false
+	left_dragging = false
+	panning = false
+	orbiting = false
 	market_open = false
 	sidebar_scroll.scroll_vertical = 0
 	scene.set_process(true)
@@ -269,6 +283,7 @@ func open_city(id: int) -> void:
 	city_id = id
 	sim.state["selected"] = id
 	selected_lot = -1
+	selected_building_type = ""
 	city_tab = "overview"
 	route_source = -1
 	map.visible = false
@@ -323,24 +338,37 @@ func on_scene_input(event: InputEvent) -> void:
 			scene.zoom_camera(-2)
 		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			scene.zoom_camera(2)
-		elif event.pressed and event.button_index == MOUSE_BUTTON_LEFT and mode == "city":
-			var point = event.position * Vector2(viewport.size) / scene_input.size
-			if not build_type.is_empty():
-				update_placement(point)
-				place_at_cursor()
-				return
-			var picked = scene.pick(point)
-			if picked >= 0:
-				selected_lot = picked
-				city_tab = "construction"
-				scene.city(sim.state["cities"][city_id], selected_lot)
-				refresh_sidebar()
+		elif event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				left_drag_start = event.position
+				left_drag_active = true
+				left_dragging = false
+			elif left_drag_active:
+				left_drag_active = false
+				if not left_dragging and mode == "city" and Rect2(Vector2.ZERO, scene_input.size).has_point(event.position):
+					var point = event.position * Vector2(viewport.size) / scene_input.size
+					if not build_type.is_empty():
+						update_placement(point)
+						place_at_cursor()
+					else:
+						var picked = scene.pick(point)
+						if picked >= 0:
+							selected_lot = picked
+							city_tab = "construction"
+							scene.city(sim.state["cities"][city_id], selected_lot)
+							refresh_sidebar()
 	elif event is InputEventMouseMotion:
 		if orbiting:
 			scene.orbit(event.relative)
 		elif panning:
 			scene.pan_camera(event.relative)
-		elif not build_type.is_empty():
+		elif left_drag_active:
+			if left_dragging:
+				scene.pan_camera(event.relative)
+			elif event.position.distance_to(left_drag_start) >= DRAG_THRESHOLD:
+				left_dragging = true
+				scene.pan_camera(event.position - left_drag_start)
+		elif not build_type.is_empty() and mode == "city":
 			update_placement(event.position * Vector2(viewport.size) / scene_input.size)
 
 
@@ -424,6 +452,13 @@ func information_card(parent: Node, title: String, main: String, detail: String,
 
 func set_build_category(category: String) -> void:
 	build_category = category
+	var groups = {
+		"living": ["hall", "housing", "village", "market"],
+		"industry": ["farm", "lumber", "mine"],
+		"military": ["barracks", "walls", "shipyard"]
+	}
+	if category != "all" and selected_building_type not in groups[category]:
+		selected_building_type = ""
 	refresh_sidebar()
 
 
@@ -698,7 +733,7 @@ func construction_sidebar() -> void:
 			18,
 			Color("#dfc68e")
 		)
-		label(sidebar, "移动鼠标预览，左键放置，R 旋转，Esc 结束。中键拖动视角，滚轮缩放。", 13, Color("#abc1b4"), true)
+		label(sidebar, "移动鼠标预览，单击放置，左键拖动视角，R 旋转建筑，Esc 结束。", 13, Color("#abc1b4"), true)
 		button(sidebar, "结束建设", cancel_placement)
 	elif selected_lot >= 0 and selected_lot < city["lots"].size():
 		var lot: Dictionary = city["lots"][selected_lot]
@@ -713,6 +748,7 @@ func construction_sidebar() -> void:
 				18
 			)
 			label(sidebar, Simulation.BUILDINGS[lot["type"]]["role"], 13, Color("#abc1b4"), true)
+			label(sidebar, "当前效果 · " + building_effect_text(lot["type"], int(lot["level"])), 13, Color("#e0d7c1"), true)
 			label(
 				sidebar,
 				scene.art.district_description(lot["type"], int(lot["level"])),
@@ -723,8 +759,21 @@ func construction_sidebar() -> void:
 			if not sim.lot_job(city_id, selected_lot).is_empty():
 				label(sidebar, "正在施工", 14)
 			elif int(lot["level"]) < 3:
-				var cost = sim.construction_cost(lot["type"], int(lot["level"]) + 1)
-				button(sidebar, "升级功能区 · " + cost_text(cost), construct.bind(lot["type"]), true)
+				var next_level = int(lot["level"]) + 1
+				var cost = sim.construction_cost(lot["type"], next_level)
+				label(sidebar, "升至%d级 · %s" % [next_level, building_effect_text(lot["type"], next_level)], 12, Color("#bfc4ae"), true)
+				var missing = []
+				for resource in ["gold", "wood", "iron"]:
+					var amount = int(cost.get(resource, 0)) - int(sim.state["resources"][resource])
+					if amount > 0:
+						missing.append("%d%s" % [amount, {"gold":"金币", "wood":"木材", "iron":"铁矿"}[resource]])
+				var level_locked = lot["type"] != "hall" and next_level > sim.building_level(city_id, "hall") + 1
+				if not missing.is_empty():
+					label(sidebar, "升级缺少" + "、".join(missing), 12, Color("#e5ac92"), true)
+				elif level_locked:
+					label(sidebar, "需要先提升议政厅等级。", 12, Color("#e5ac92"), true)
+				var upgrade = button(sidebar, "升级功能区 · " + cost_text(cost), construct.bind(lot["type"]), true)
+				upgrade.disabled = not missing.is_empty() or level_locked
 	var stage = int(city.get("expansion_stage", 0))
 	if stage < Simulation.EXPANSIONS.size():
 		var cost: Dictionary = Simulation.EXPANSIONS[stage]
@@ -746,22 +795,22 @@ func construction_sidebar() -> void:
 	grid.columns = 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sidebar.add_child(grid)
+	if not selected_building_type.is_empty():
+		building_details(selected_building_type, city)
 	for type in Simulation.BUILDINGS:
 		var groups = {"living": ["hall", "housing", "village", "market"], "industry": ["farm", "lumber", "mine"], "military": ["barracks", "walls", "shipyard"]}
 		if build_category != "all" and type not in groups[build_category]:
 			continue
 		var data: Dictionary = Simulation.BUILDINGS[type]
-		var locked = type == "shipyard" and not (city["coastal"] or city.get("river_access", false))
 		var value = building_card(
 			grid,
 			type,
 			data["name"],
-			"需要通航岸线" if locked else cost_text(data),
-			start_placement.bind(type),
-			build_type == type
+			cost_text(sim.construction_cost(type, 1)),
+			show_building_details.bind(type),
+			selected_building_type == type
 		)
-		value.tooltip_text = data["role"] + "\n" + scene.art.district_description(type, 1)
-		value.disabled = locked or not sim.affordable(data)
+		value.tooltip_text = "查看功能、费用、工期和建设条件。"
 	button(sidebar, "修建道路", start_placement.bind("road"), build_type == "road")
 	if city["coastal"] or city.get("river_access", false):
 		label(sidebar, "港口需紧贴海岸或通航河岸。", 12, Color("#a2c8c9"), true)
@@ -783,8 +832,85 @@ func construction_sidebar() -> void:
 		)
 
 
+func show_building_details(type: String) -> void:
+	cancel_placement()
+	selected_lot = -1
+	selected_building_type = type
+	refresh_sidebar()
+
+
+func building_effect_text(type: String, level: int) -> String:
+	var city: Dictionary = sim.state["cities"][city_id]
+	var gold_bonus = float(city["bonus"][0])
+	var food_bonus = float(city["bonus"][1])
+	var iron_bonus = float(city["bonus"][2])
+	match type:
+		"hall":
+			return "%d级合计约增加%d金币/日，并允许本城其他建筑最高建至议政厅等级+1。" % [level, int(5 * gold_bonus * level)]
+		"housing":
+			return "%d级合计增加%d人口容量，不直接增加金币或资源产量。" % [level, 400 * level]
+		"farm":
+			return "%d级合计约增加%d粮/日（含本城地形加成），供驻军及远征军消耗。" % [level, int(16 * food_bonus * level)]
+		"market":
+			return "%d级合计约增加%d金币/日（含本城地形加成）。" % [level, int(14 * gold_bonus * level)]
+		"lumber":
+			return "%d级合计增加%d木材/日，用于建设和拓建。" % [level, 14 * level]
+		"mine":
+			return "%d级合计约增加%d铁矿/日（含本城地形加成）。" % [level, int(10 * iron_bonus * level)]
+		"barracks":
+			return "本城征兵设施。当前%d级，1级可征召基础兵种，2级开放重矛兵、骑兵和投石车，3级开放王家卫士。" % level
+		"walls":
+			return "%d级使守城方耐久增加%d%%，城墙也会提高投石车的攻城收益。" % [level, 15 * level]
+		"village":
+			return "%d级合计增加%d人口容量、约%d金币/日和%d粮/日（含本城地形加成）。" % [level, 600 * level, int(8 * gold_bonus * level), int(10 * food_bonus * level)]
+		"shipyard":
+			return "%d级合计约增加%d金币/日，并开放本城运输帆船与护航战船建造。出海调兵从此港口出发。" % [level, int(6 * gold_bonus * level)]
+	return Simulation.BUILDINGS[type]["role"]
+
+
+func building_details(type: String, city: Dictionary) -> void:
+	var data: Dictionary = Simulation.BUILDINGS[type]
+	label(sidebar, "建筑详情", 17, Color("#dfc68e"))
+	var content = row(sidebar, 12)
+	var picture = TextureRect.new()
+	picture.texture = load("res://assets/ui/buildings/" + type + ".png")
+	picture.custom_minimum_size = Vector2(92, 82)
+	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	content.add_child(picture)
+	var description = VBoxContainer.new()
+	description.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_child(description)
+	label(description, data["name"], 17)
+	label(description, data["role"], 12, Color("#b7c9bb"), true)
+	label(sidebar, "建成后功能", 13, Color("#dfc68e"))
+	label(sidebar, building_effect_text(type, 1), 13, Color("#e0d7c1"), true)
+	var cost = sim.construction_cost(type, 1)
+	label(sidebar, "新建1级 · %s · 工期约%d秒" % [cost_text(cost), ceili(float(cost["seconds"]))], 12, Color("#bac9b8"), true)
+	if type == "hall":
+		label(sidebar, "议政厅升级也会提高本城其他功能区的等级上限。", 12, Color("#bac9b8"), true)
+	elif type == "shipyard":
+		label(sidebar, "港口需建在海岸或通航大河岸边，本城还需具备通航水岸。", 12, Color("#a6cbd1"), true)
+	else:
+		label(sidebar, "选址需满足空地、坡度和城墙距离要求；林地要先开荒。", 12, Color("#bac9b8"), true)
+	var missing = []
+	for resource in ["gold", "wood", "iron"]:
+		var amount = int(cost.get(resource, 0)) - int(sim.state["resources"][resource])
+		if amount > 0:
+			missing.append("%d%s" % [amount, {"gold":"金币", "wood":"木材", "iron":"铁矿"}[resource]])
+	var shortage = "" if missing.is_empty() else "缺少" + "、".join(missing)
+	if not shortage.is_empty():
+		label(sidebar, shortage, 12, Color("#e5ac92"), true)
+	var locked = type == "shipyard" and not (city["coastal"] or city.get("river_access", false))
+	var action = button(sidebar, "选择位置建设", start_placement.bind(type), true)
+	action.disabled = locked or not sim.affordable(cost)
+	if locked:
+		label(sidebar, "本城没有可用港口岸线。", 12, Color("#e5ac92"), true)
+
+
 func focus_building(index: int) -> void:
 	cancel_placement()
+	selected_building_type = ""
 	select_lot(index)
 	var point = sim.state["cities"][city_id]["lots"][index]["position"]
 	scene.camera_target = Vector3(point[0], 0, point[1])
@@ -795,6 +921,7 @@ func focus_building(index: int) -> void:
 func start_placement(type: String) -> void:
 	placement_has_ground = false
 	build_type = type
+	selected_building_type = ""
 	build_rotation = 0.0
 	road_start = {}
 	selected_lot = -1
@@ -944,6 +1071,7 @@ func army_sidebar() -> void:
 			merge.size_flags_horizontal = Control.SIZE_SHRINK_END
 			merge.disabled = int(unit["count"]) < 2 or int(unit["level"]) >= 3
 			merge.tooltip_text = "两支同级部队整编，消耗 %d 铁" % (int(unit["level"]) * 7)
+	label(sidebar, "驻军每日消耗%d粮 · 国库现有%d粮" % [sim.unit_count(city["units"]), int(sim.state["resources"]["food"])], 12, Color("#b7c9bb"), true)
 	if not sim.owned(city_id):
 		return
 	section_title_row(sidebar, "征召新兵", "%d 级军营" % sim.building_level(city_id, "barracks"))
@@ -1039,13 +1167,31 @@ func begin_route() -> void:
 
 func allocation_changed(value: float, index: int) -> void:
 	allocations[index] = int(value)
+	update_route_supply_label()
+
+
+func update_route_supply_label() -> void:
+	if not is_instance_valid(route_supply_label) or route_preview.is_empty() or not route_preview.get("error", "").is_empty():
+		return
+	var squads = 0
+	for amount in allocations:
+		squads += int(amount)
+	var days = maxi(1, ceili(float(route_preview["duration"]) / Simulation.DAY_SECONDS))
+	var food = squads * (days + 2)
+	var available = int(sim.state["resources"]["food"])
+	route_supply_label.text = "本次预扣%d粮（预计%d天行军 + 2天预备）· 国库%d粮%s" % [
+		food, days, available, " · 粮草不足" if food > available else ""
+	]
+	route_supply_label.add_theme_color_override(
+		"font_color", Color("#e5ac92") if food > available else Color("#b7c9bb")
+	)
 
 
 func route_sidebar() -> void:
 	label(sidebar, "行军规划", 23)
 	label(sidebar, "出发  " + sim.state["cities"][route_source]["name"], 16)
 	if route_target < 0:
-		label(sidebar, "点击目标城市。部队可以沿友方领土行军，进攻相邻外国城市，或从港口组织跨海远征。", 14, Color("#a9bfb6"), true)
+		label(sidebar, "选择一座直接相邻的城池。要攻打外国领地，先把军队调到与敌城相邻的边境城。", 14, Color("#a9bfb6"), true)
 		return
 	var target: Dictionary = sim.state["cities"][route_target]
 	label(sidebar, "目标  " + target["name"], 18, map.owner_color(target["owner"]))
@@ -1057,7 +1203,7 @@ func route_sidebar() -> void:
 		sidebar,
 		(
 			"%s · 预计 %d 秒"
-			% ["陆海联合远征" if route_preview["sea"] else "陆路行军", ceili(route_preview["duration"])]
+			% ["海路行军" if route_preview["sea"] else "陆路行军", ceili(route_preview["duration"])]
 		),
 		16,
 		Color("#e0cca0")
@@ -1068,6 +1214,7 @@ func route_sidebar() -> void:
 			("≈ " if segment["sea"] else "→ ") + sim.state["cities"][int(segment["to"])]["name"]
 		)
 	label(sidebar, "  ".join(path_names), 12, Color("#aac7bf"), true)
+	label(sidebar, "每支小队每天消耗1粮。出征预扣行军天数加2天，供战斗与撤退使用。", 12, Color("#b5bd9d"), true)
 	label(sidebar, "调出部队", 17)
 	var units: Array = sim.state["cities"][route_source]["units"]
 	for i in range(units.size()):
@@ -1095,6 +1242,9 @@ func route_sidebar() -> void:
 			14,
 			Color("#a6cbd1")
 		)
+	var travel_days = maxi(1, ceili(float(route_preview["duration"]) / Simulation.DAY_SECONDS))
+	route_supply_label = label(sidebar, "", 13, Color("#b7c9bb"), true)
+	update_route_supply_label()
 	button(sidebar, "下令出发" if target["owner"] == "player" else "出征攻城", send_order, true)
 	button(sidebar, "查看目标城池", open_city.bind(route_target))
 
@@ -1109,6 +1259,10 @@ func send_order() -> void:
 
 
 func open_battle(battle: Dictionary) -> void:
+	left_drag_active = false
+	left_dragging = false
+	panning = false
+	orbiting = false
 	scene.set_process(true)
 	mode = "battle"
 	active_battle = battle
@@ -1177,6 +1331,9 @@ func battle_sidebar() -> void:
 		button(sidebar, "返回地图", show_world)
 	else:
 		label(sidebar, "舰炮自动交战，击败敌舰后登陆作战。" if naval else "驻军与远征军实时交战。", 13, Color("#aac0b5"), true)
+		var order = sim.order_by_id(int(battle["order_id"]))
+		if not order.is_empty():
+			label(sidebar, "粮草充足" if bool(order.get("supplied", true)) else "粮草不足 · 攻击力降低30%", 13, Color("#a6c9b0") if bool(order.get("supplied", true)) else Color("#e5ac92"), true)
 		if not naval:
 			for item in [["guard", "盾阵推进"], ["advance", "全军突击"], ["flank", "侧翼包抄"]]:
 				var value = button(
