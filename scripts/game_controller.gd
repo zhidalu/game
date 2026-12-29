@@ -74,6 +74,7 @@ var header_identity: Control
 var header_metric_columns: Array[Control] = []
 var header_spacer: Control
 var header_time_box: Control
+var header_actions: HBoxContainer
 
 
 func _ready() -> void:
@@ -180,27 +181,43 @@ func make_interface() -> void:
 	background.color = Color("#0b1215")
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root_ui.add_child(background)
-	header_panel = panel(root_ui, Rect2(18, 14, 1404, 76), Color("#172527"))
+	header_panel = panel(root_ui, Rect2(18, 14, 1404, 64), Color("#172527"))
 	var header = header_panel
 	var header_row = row(header, 24)
 	header_identity = column(header_row, 0)
 	var identity = header_identity
-	identity.custom_minimum_size.x = 265
-	label(identity, "边境王冠", 23, Color("#ead8ad"))
-	label(identity, "王国政务  /  三大陆 · 三十国", 11, Color("#a49d88"))
+	identity.custom_minimum_size.x = 196
+	label(identity, "边境王冠", 20, Color("#ead8ad"))
+	label(identity, "三大陆  ·  三十国", 10, Color("#a49d88"))
 	for item in [["gold", "国库"], ["food", "粮仓"], ["wood", "木材"], ["iron", "铁矿"]]:
-		var metric = column(header_row, 0)
-		metric.custom_minimum_size.x = 112
+		var metric_wrap = PanelContainer.new()
+		metric_wrap.custom_minimum_size = Vector2(94, 42)
+		var metric_style = StyleBoxFlat.new()
+		metric_style.bg_color = Color("#1e3031")
+		metric_style.border_color = Color("#354a48")
+		metric_style.set_border_width_all(1)
+		metric_style.set_corner_radius_all(5)
+		metric_style.content_margin_left = 8
+		metric_style.content_margin_right = 8
+		metric_style.content_margin_top = 3
+		metric_style.content_margin_bottom = 3
+		metric_wrap.add_theme_stylebox_override("panel", metric_style)
+		header_row.add_child(metric_wrap)
+		var metric = column(metric_wrap, 0)
+		metric.custom_minimum_size.x = 78
 		header_metric_columns.append(metric)
-		label(metric, item[1], 11, Color("#a7bcb3"))
-		metric_labels[item[0]] = label(metric, "", 23)
+		label(metric, item[1], 9, Color("#a7bcb3"))
+		metric_labels[item[0]] = label(metric, "", 16, Color("#f0e5c9"))
+	header_actions = row(header_row, 6)
+	header_actions.add_theme_constant_override("separation", 6)
 	header_spacer = Control.new()
 	header_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header_row.add_child(header_spacer)
 	header_time_box = column(header_row, 1)
 	var time_box = header_time_box
-	date_label = label(time_box, "", 14)
-	button(time_box, "存档管理", save_game)
+	date_label = label(time_box, "", 11, Color("#d7d5c5"))
+	var save_button = button(time_box, "存档管理", save_game)
+	save_button.custom_minimum_size = Vector2(92, 28)
 	heading_panel = panel(root_ui, Rect2(24, 94, 520, 68), Color("#132326cc"))
 	var heading = heading_panel
 	var heading_row = row(heading)
@@ -243,7 +260,7 @@ func make_interface() -> void:
 	sidebar_panel.add_child(sidebar_scroll)
 	sidebar = column(sidebar_scroll, 10)
 	sidebar.custom_minimum_size.x = 344
-	footer_panel = panel(root_ui, Rect2(18, 826, 1404, 48), Color("#101b1ecc"))
+	footer_panel = panel(root_ui, Rect2(18, 826, 1404, 30), Color("#101b1ecc"))
 	footer_panel.z_index = 22
 	footer = row(footer_panel, 12)
 	status_label = Label.new()
@@ -271,9 +288,9 @@ func layout_interface() -> void:
 		previous_compact_layout = compact_layout
 	var header_margin = 14.0 if width >= 1100.0 else 8.0
 	var side_margin = 18.0 if width >= 1100.0 else 10.0
-	var content_top = 88.0
-	var footer_height = 48.0
-	var content_height = maxf(220.0, height - content_top - footer_height - 10.0)
+	var content_top = 72.0
+	var footer_height = 28.0
+	var content_height = maxf(220.0, height - content_top - footer_height - 6.0)
 	var main_rect = Rect2(0, content_top, width, content_height)
 	map_frame.position = main_rect.position
 	map_frame.size = main_rect.size
@@ -285,25 +302,26 @@ func layout_interface() -> void:
 	scene_input.position = main_rect.position
 	scene_input.size = main_rect.size
 	header_panel.position = Vector2(header_margin, 10)
-	header_panel.size = Vector2(width - header_margin * 2.0, 76)
-	heading_panel.position = Vector2(side_margin, 94)
+	header_panel.size = Vector2(width - header_margin * 2.0, 64)
+	heading_panel.position = Vector2(side_margin, 78)
 	heading_panel.size = Vector2(minf(560.0, width - side_margin * 2.0), 68)
-	footer_panel.position = Vector2(side_margin, height - footer_height - 8.0)
+	footer_panel.position = Vector2(side_margin, height - footer_height - 4.0)
 	footer_panel.size = Vector2(width - side_margin * 2.0, footer_height)
 	var panel_width = minf(394.0, maxf(300.0, width - side_margin * 2.0)) if compact_layout else minf(394.0, maxf(330.0, width * .30))
 	sidebar_panel.position = Vector2(width - panel_width - side_margin, content_top + 8.0)
 	sidebar_panel.size = Vector2(panel_width, content_height)
 	sidebar_panel.visible = sidebar_visible
-	sidebar_toggle.position = Vector2(width - side_margin - 134.0, 100.0)
+	sidebar_toggle.position = Vector2(width - side_margin - 134.0, 80.0)
 	sidebar_toggle.size = Vector2(134.0, 36.0)
 	sidebar_toggle.text = "收起管理" if sidebar_panel.visible else "管理"
 	sidebar_toggle.visible = mode != "battle" and compact_layout
 	heading_panel.z_index = 10
-	header_identity.custom_minimum_size.x = 176.0 if compact_layout else 265.0
+	header_identity.custom_minimum_size.x = 140.0 if compact_layout else 196.0
 	for metric in header_metric_columns:
-		metric.visible = not compact_layout
-	header_spacer.visible = not compact_layout
-	header_time_box.custom_minimum_size.x = 144.0 if compact_layout else 0.0
+		metric.visible = true
+	header_spacer.visible = true
+	header_time_box.custom_minimum_size.x = 92.0 if compact_layout else 116.0
+	footer_panel.visible = false
 
 
 func on_root_resized() -> void:
@@ -320,9 +338,22 @@ func toggle_sidebar() -> void:
 
 func update_header() -> void:
 	for resource in metric_labels:
-		metric_labels[resource].text = str(int(sim.state["resources"][resource]))
+		metric_labels[resource].text = format_resource_amount(int(sim.state["resources"][resource]))
 	var slot_name = "未保存" if sim.active_save_slot == 0 else "%d 号槽" % sim.active_save_slot
 	date_label.text = "王国纪元 · 第 %d 天 · %s" % [int(sim.state["day"]), slot_name]
+
+
+func format_resource_amount(amount: int) -> String:
+	if amount >= 1000000:
+		return "%.1fM" % (float(amount) / 1000000.0)
+	if amount >= 10000:
+		return "%.1f万" % (float(amount) / 10000.0)
+	var raw = str(amount)
+	var formatted = ""
+	while raw.length() > 3:
+		formatted = "," + raw.substr(raw.length() - 3, 3) + formatted
+		raw = raw.substr(0, raw.length() - 3)
+	return raw + formatted
 
 
 func save_game() -> void:
@@ -450,28 +481,23 @@ func message(text: String) -> void:
 
 
 func footer_actions() -> void:
-	if status_label.get_parent() != null:
-		status_label.get_parent().remove_child(status_label)
-	clear(footer)
-	if compact_layout:
-		if mode != "world":
-			button(footer, "返回世界地图", show_world, true)
-		button(footer, "管理面板", toggle_sidebar, true)
-		status_label.text = "" if sim.state["logs"].is_empty() else sim.state["logs"][0]
-		footer.add_child(status_label)
-		return
+	clear(header_actions)
+	var action_button: Button
 	if mode != "world" and mode != "battle" or route_source >= 0:
-		button(footer, "返回世界地图", show_world)
+		action_button = button(header_actions, "地图", show_world)
+		action_button.custom_minimum_size = Vector2(66, 30)
 	if mode == "city":
 		var city: Dictionary = sim.state["cities"][city_id]
 		if city["owner"] == "player":
-			button(footer, "从此城调兵", begin_route, true)
+			action_button = button(header_actions, "调兵", begin_route, true)
+			action_button.custom_minimum_size = Vector2(66, 30)
 		status_label.text = "左键拖动画面 · 单击选择 · 右键旋转 · 滚轮缩放"
 	else:
 		status_label.text = "" if sim.state["logs"].is_empty() else sim.state["logs"][0]
 	if mode != "battle":
-		button(footer, "返回管理" if market_open else "资源与市场", toggle_market, market_open)
-	footer.add_child(status_label)
+		action_button = button(header_actions, "市场" if not market_open else "关闭市场", toggle_market, market_open)
+		action_button.custom_minimum_size = Vector2(70, 30)
+	status_label.text = "" if status_label.text.is_empty() else status_label.text
 
 
 func show_world() -> void:
@@ -494,7 +520,7 @@ func show_world() -> void:
 	viewport_container.visible = false
 	scene_input.visible = false
 	section_title.text = "万国海图"
-	section_subtitle.text = "30 个国家  ·  144 座城池  ·  三块大陆"
+	section_subtitle.text = ""
 	map.set_regions(sim.state["cities"], city_id)
 	map.set_orders(sim.state["orders"])
 	refresh_sidebar()
