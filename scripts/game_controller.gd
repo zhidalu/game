@@ -61,12 +61,27 @@ var delete_slot_dialog: ConfirmationDialog
 var pending_delete_slot := 0
 var battle_result_overlay: Control
 var battle_result_order_id := -1
+var header_panel: PanelContainer
+var heading_panel: PanelContainer
+var map_frame: PanelContainer
+var sidebar_panel: PanelContainer
+var footer_panel: PanelContainer
+var sidebar_toggle: Button
+var sidebar_visible := false
+var compact_layout := false
+var previous_compact_layout := false
+var header_identity: Control
+var header_metric_columns: Array[Control] = []
+var header_spacer: Control
+var header_time_box: Control
 
 
 func _ready() -> void:
 	sim = Simulation.new()
 	city_id = int(sim.state["selected"])
 	make_interface()
+	DisplayServer.window_set_min_size(Vector2i(1100, 700))
+	sidebar_visible = false
 	show_world()
 	DisplayServer.window_set_title("边境王冠 · 拓建与开荒")
 
@@ -165,41 +180,50 @@ func make_interface() -> void:
 	background.color = Color("#0b1215")
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root_ui.add_child(background)
-	var header = panel(root_ui, Rect2(18, 14, 1404, 76), Color("#172527"))
+	header_panel = panel(root_ui, Rect2(18, 14, 1404, 76), Color("#172527"))
+	var header = header_panel
 	var header_row = row(header, 24)
-	var identity = column(header_row, 0)
+	header_identity = column(header_row, 0)
+	var identity = header_identity
 	identity.custom_minimum_size.x = 265
 	label(identity, "边境王冠", 23, Color("#ead8ad"))
 	label(identity, "王国政务  /  三大陆 · 三十国", 11, Color("#a49d88"))
 	for item in [["gold", "国库"], ["food", "粮仓"], ["wood", "木材"], ["iron", "铁矿"]]:
 		var metric = column(header_row, 0)
 		metric.custom_minimum_size.x = 112
+		header_metric_columns.append(metric)
 		label(metric, item[1], 11, Color("#a7bcb3"))
 		metric_labels[item[0]] = label(metric, "", 23)
-	var spacer = Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header_row.add_child(spacer)
-	var time_box = column(header_row, 1)
+	header_spacer = Control.new()
+	header_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header_row.add_child(header_spacer)
+	header_time_box = column(header_row, 1)
+	var time_box = header_time_box
 	date_label = label(time_box, "", 14)
 	button(time_box, "存档管理", save_game)
-	var heading = panel(root_ui, Rect2(428, 98, 994, 62), Color("#1a292b"))
+	heading_panel = panel(root_ui, Rect2(24, 94, 520, 68), Color("#132326cc"))
+	var heading = heading_panel
 	var heading_row = row(heading)
 	var heading_text = column(heading_row, 0)
 	section_title = label(heading_text, "", 20)
 	section_subtitle = label(heading_text, "", 11, Color("#9fb6b0"))
 	map = RealmMap.new()
-	panel(root_ui, Rect2(428, 172, 994, 640), Color("#091013"))
-	map.position = Vector2(428, 172)
-	map.size = Vector2(994, 640)
+	map_frame = panel(root_ui, Rect2(0, 88, 1440, 724), Color("#091013"))
+	map_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	map_frame.z_index = 0
+	map.position = Vector2.ZERO
+	map.size = Vector2(1440, 640)
+	map.z_index = 1
 	map.region_pressed.connect(on_region_clicked)
 	root_ui.add_child(map)
 	viewport_container = SubViewportContainer.new()
-	viewport_container.position = Vector2(428, 172)
-	viewport_container.size = Vector2(994, 640)
+	viewport_container.position = Vector2.ZERO
+	viewport_container.size = Vector2(1440, 640)
 	viewport_container.stretch = true
+	viewport_container.z_index = 1
 	root_ui.add_child(viewport_container)
 	viewport = SubViewport.new()
-	viewport.size = Vector2i(994, 640)
+	viewport.size = Vector2i(1440, 640)
 	viewport.own_world_3d = true
 	viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	viewport_container.add_child(viewport)
@@ -209,21 +233,89 @@ func make_interface() -> void:
 	scene_input.position = viewport_container.position
 	scene_input.size = viewport_container.size
 	scene_input.mouse_filter = Control.MOUSE_FILTER_STOP
+	scene_input.z_index = 2
 	scene_input.gui_input.connect(on_scene_input)
 	root_ui.add_child(scene_input)
-	var side_panel = panel(root_ui, Rect2(18, 98, 394, 714), Color("#121e20"))
+	sidebar_panel = panel(root_ui, Rect2(0, 98, 394, 714), Color("#101b1ecc"))
+	sidebar_panel.z_index = 20
 	sidebar_scroll = ScrollContainer.new()
 	sidebar_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	side_panel.add_child(sidebar_scroll)
+	sidebar_panel.add_child(sidebar_scroll)
 	sidebar = column(sidebar_scroll, 10)
 	sidebar.custom_minimum_size.x = 344
-	var footer_panel = panel(root_ui, Rect2(18, 826, 1404, 58), Color("#162325"))
+	footer_panel = panel(root_ui, Rect2(18, 826, 1404, 48), Color("#101b1ecc"))
+	footer_panel.z_index = 22
 	footer = row(footer_panel, 12)
 	status_label = Label.new()
 	status_label.add_theme_font_size_override("font_size", 12)
 	status_label.add_theme_color_override("font_color", Color("#abbfba"))
 	status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sidebar_toggle = button(root_ui, "管理", toggle_sidebar, true)
+	sidebar_toggle.z_index = 24
+	sidebar_toggle.custom_minimum_size = Vector2(132, 36)
+	root_ui.resized.connect(on_root_resized)
+	call_deferred("layout_interface")
 	update_header()
+
+
+func layout_interface() -> void:
+	if root_ui == null or not is_instance_valid(root_ui):
+		return
+	var viewport_size = root_ui.size
+	var width = maxf(360.0, viewport_size.x)
+	var height = maxf(300.0, viewport_size.y)
+	compact_layout = width < 980.0
+	if compact_layout != previous_compact_layout:
+		if compact_layout:
+			sidebar_visible = false
+		previous_compact_layout = compact_layout
+	var header_margin = 14.0 if width >= 1100.0 else 8.0
+	var side_margin = 18.0 if width >= 1100.0 else 10.0
+	var content_top = 88.0
+	var footer_height = 48.0
+	var content_height = maxf(220.0, height - content_top - footer_height - 10.0)
+	var main_rect = Rect2(0, content_top, width, content_height)
+	map_frame.position = main_rect.position
+	map_frame.size = main_rect.size
+	map.position = main_rect.position
+	map.size = main_rect.size
+	viewport_container.position = main_rect.position
+	viewport_container.size = main_rect.size
+	viewport.size = Vector2i(maxi(1, int(main_rect.size.x)), maxi(1, int(main_rect.size.y)))
+	scene_input.position = main_rect.position
+	scene_input.size = main_rect.size
+	header_panel.position = Vector2(header_margin, 10)
+	header_panel.size = Vector2(width - header_margin * 2.0, 76)
+	heading_panel.position = Vector2(side_margin, 94)
+	heading_panel.size = Vector2(minf(560.0, width - side_margin * 2.0), 68)
+	footer_panel.position = Vector2(side_margin, height - footer_height - 8.0)
+	footer_panel.size = Vector2(width - side_margin * 2.0, footer_height)
+	var panel_width = minf(394.0, maxf(300.0, width - side_margin * 2.0)) if compact_layout else minf(394.0, maxf(330.0, width * .30))
+	sidebar_panel.position = Vector2(width - panel_width - side_margin, content_top + 8.0)
+	sidebar_panel.size = Vector2(panel_width, content_height)
+	sidebar_panel.visible = sidebar_visible
+	sidebar_toggle.position = Vector2(width - side_margin - 134.0, 100.0)
+	sidebar_toggle.size = Vector2(134.0, 36.0)
+	sidebar_toggle.text = "收起管理" if sidebar_panel.visible else "管理"
+	sidebar_toggle.visible = mode != "battle" and compact_layout
+	heading_panel.z_index = 10
+	header_identity.custom_minimum_size.x = 176.0 if compact_layout else 265.0
+	for metric in header_metric_columns:
+		metric.visible = not compact_layout
+	header_spacer.visible = not compact_layout
+	header_time_box.custom_minimum_size.x = 144.0 if compact_layout else 0.0
+
+
+func on_root_resized() -> void:
+	var previous = compact_layout
+	layout_interface()
+	if previous != compact_layout and is_instance_valid(footer):
+		footer_actions()
+
+
+func toggle_sidebar() -> void:
+	sidebar_visible = not sidebar_visible
+	layout_interface()
 
 
 func update_header() -> void:
@@ -361,6 +453,13 @@ func footer_actions() -> void:
 	if status_label.get_parent() != null:
 		status_label.get_parent().remove_child(status_label)
 	clear(footer)
+	if compact_layout:
+		if mode != "world":
+			button(footer, "返回世界地图", show_world, true)
+		button(footer, "管理面板", toggle_sidebar, true)
+		status_label.text = "" if sim.state["logs"].is_empty() else sim.state["logs"][0]
+		footer.add_child(status_label)
+		return
 	if mode != "world" and mode != "battle" or route_source >= 0:
 		button(footer, "返回世界地图", show_world)
 	if mode == "city":
@@ -389,6 +488,7 @@ func show_world() -> void:
 	route_target = -1
 	route_preview = {}
 	active_battle = {}
+	layout_interface()
 	map.visible = true
 	map.route_mode = false
 	viewport_container.visible = false
@@ -418,6 +518,7 @@ func open_city(id: int) -> void:
 	selected_building_type = ""
 	city_tab = "overview"
 	route_source = -1
+	layout_interface()
 	map.visible = false
 	viewport_container.visible = true
 	scene_input.visible = true
@@ -647,12 +748,19 @@ func world_sidebar() -> void:
 			true
 		)
 	label(sidebar, "列国疆域", 17)
+	var faction_grid = GridContainer.new()
+	faction_grid.columns = 2
+	faction_grid.add_theme_constant_override("h_separation", 10)
+	faction_grid.add_theme_constant_override("v_separation", 3)
+	faction_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sidebar.add_child(faction_grid)
 	for faction in Simulation.WORLD["factions"]:
 		var count = 0
 		for city in sim.state["cities"]:
 			if city["owner"] == faction["id"]:
 				count += 1
-		var line = row(sidebar)
+		var line = row(faction_grid, 4)
+		line.custom_minimum_size.y = 27
 		label(line, "●", 13, Color(faction["color"]))
 		var name = label(line, faction["name"], 13)
 		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1427,6 +1535,8 @@ func open_battle(battle: Dictionary) -> void:
 	viewport_container.visible = true
 	scene_input.visible = true
 	route_source = -1
+	sidebar_visible = true
+	layout_interface()
 	var order = sim.order_by_id(int(battle["order_id"]))
 	if order.is_empty():
 		show_world()
