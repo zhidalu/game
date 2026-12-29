@@ -1581,6 +1581,8 @@ func army_sidebar() -> void:
 			var locked = level < int(data["tier"])
 			var action = button(body, "军营等级不足" if locked else "训练 1 支小队", recruit.bind(type), not locked)
 			action.disabled = locked or not sim.affordable(data) or int(city["population"]) < 10
+			var batch = button(body, "训练 3 支", recruit_batch.bind(type, 3))
+			batch.disabled = locked or int(city["population"]) < 30
 	else:
 		var body = content_group(sidebar, "城池将领")
 		if city.get("general", {}).is_empty():
@@ -1601,6 +1603,12 @@ func recruit(type: String) -> void:
 	var error = sim.recruit(city_id, type)
 	refresh_sidebar()
 	message("训练队列已更新。" if error.is_empty() else error)
+
+
+func recruit_batch(type: String, amount: int) -> void:
+	var error = sim.recruit_batch(city_id, type, amount)
+	refresh_sidebar()
+	message("已批量加入训练队列。" if error.is_empty() else error)
 
 
 func recruit_general() -> void:

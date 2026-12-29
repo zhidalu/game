@@ -998,6 +998,16 @@ func recruit(city_id: int, type: String) -> String:
 	return ""
 
 
+func recruit_batch(city_id: int, type: String, amount: int) -> String:
+	if amount < 1 or amount > 10:
+		return "训练数量需要在 1 至 10 支之间。"
+	for index in range(amount):
+		var error = recruit(city_id, type)
+		if not error.is_empty():
+			return "已安排%d支，剩余数量无法继续：%s" % [index, error] if index > 0 else error
+	return ""
+
+
 func merge(city_id: int, index: int) -> String:
 	if not owned(city_id):
 		return "只能整编本国驻军。"
@@ -1256,7 +1266,7 @@ func arrive(order: Dictionary) -> void:
 			order["march_days_charged"] = expected_days
 	var target = int(order["target"])
 	var city: Dictionary = state["cities"][target]
-	if city["owner"] == "player":
+	if city["owner"] == "player" and not bool(order.get("ai_enemy", false)):
 		for unit in order["units"]:
 			add_unit(city["units"], unit["type"], int(unit["level"]), int(unit["count"]))
 		dock_fleet(order, target)
@@ -1266,6 +1276,8 @@ func arrive(order: Dictionary) -> void:
 		log_event("援军已抵达%s。" % city["name"])
 	else:
 		order["status"] = "battle"
+		var defender_power = power(city["units"]) if bool(order.get("ai_enemy", false)) else power(order["units"])
+		var attacker_power = power(order["units"]) if bool(order.get("ai_enemy", false)) else power(city["units"])
 		state["battles"].append(
 			{
 				"order_id": order["id"],
@@ -1273,16 +1285,17 @@ func arrive(order: Dictionary) -> void:
 				"stage": "sea" if order["sea"] and int(city["fleet"]["warship"]) > 0 else "land",
 				"time": 0.0,
 				"tactic": "guard",
-				"player_hp": power(order["units"]) * 5,
-				"enemy_hp": power(city["units"]) * 5 * (1 + building_level(target, "walls") * .15),
-				"player_max": power(order["units"]) * 5,
-				"enemy_max": power(city["units"]) * 5 * (1 + building_level(target, "walls") * .15),
+				"player_hp": defender_power * 5 * (1 + building_level(target, "walls") * .15) if bool(order.get("ai_enemy", false)) else attacker_power * 5,
+				"enemy_hp": attacker_power * 5 if bool(order.get("ai_enemy", false)) else defender_power * 5 * (1 + building_level(target, "walls") * .15),
+				"player_max": defender_power * 5 * (1 + building_level(target, "walls") * .15) if bool(order.get("ai_enemy", false)) else attacker_power * 5,
+				"enemy_max": attacker_power * 5 if bool(order.get("ai_enemy", false)) else defender_power * 5 * (1 + building_level(target, "walls") * .15),
 				"naval_hp": maxf(1, int(order["fleet"]["warship"]) * 100),
 				"naval_enemy_hp": maxf(1, int(city["fleet"]["warship"]) * 100),
 				"naval_max": maxf(1, int(order["fleet"]["warship"]) * 100),
 				"naval_enemy_max": maxf(1, int(city["fleet"]["warship"]) * 100),
 				"over": false,
 				"won": false
+				,"ai_enemy": bool(order.get("ai_enemy", false))
 			}
 		)
 		log_event("军队抵达%s，战斗开始。" % city["name"])
@@ -1374,6 +1387,20 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 	if int(order.get("battle_days_charged", 0)) == 0:
 		consume_order_rations(order, unit_count(order["units"]))
 		order["battle_days_charged"] = 1
+	if bool(order.get("ai_enemy", false)):
+		if won:
+			order["status"] = "done"
+			log_event("%s守住了敌军进攻。" % city["name"])
+		else:
+			var enemy_owner = str(state["cities"][int(order["source"])] ["owner"])
+			city["owner"] = enemy_owner
+			city["loyalty"] = 48
+			city["units"] = order["units"].duplicate(true)
+			order["status"] = "done"
+			log_event("%s被%s攻陷，边境版图发生变化。" % [city["name"], owner_name(city["owner"])])
+		settle_order_rations(order)
+		save()
+		return
 	if won:
 		var previous_owner = str(city["owner"])
 		if city.get("type", "town") == "capital":
@@ -1563,16 +1590,23 @@ func resolve_event(event_id: String, choice_id: String) -> String:
 func ai_war_tick() -> void:
 	var candidates: Array = []
 	var invasion_city = -1
+	var invasion_source = -1
 	for source in route_graph:
 		for edge in route_graph[source]:
 			var target = int(edge["to"])
-			if str(state["cities"][int(source)]["owner"]) != "player" or str(state["cities"][target]["owner"]) == "player":
+			if str(state["cities"][int(source)]["owner"]) == "player" or str(state["cities"][target]["owner"]) != "player":
 				continue
 			invasion_city = int(source)
+			invasion_source = target
 			break
 		if invasion_city >= 0: break
 	if invasion_city >= 0:
 		queue_event({"id": "invasion_%d" % int(state["day"]), "type": "invasion", "title": "敌国边境集结", "detail": "%s在%s附近集结军队，边境可能遭到入侵。" % [owner_name(state["cities"][invasion_city]["owner"]), state["cities"][invasion_city]["name"]], "choices": [{"id": "mobilize", "name": "紧急动员", "detail": "消耗 120 金币，边境驻军获得援军。"}, {"id": "watch", "name": "继续观望", "detail": "节省国库，但边境城民心下降。"}]})
+		if int(state["day"]) % 14 == 0 and not state["orders"].any(func(order): return bool(order.get("ai_enemy", false)) and order["status"] == "marching"):
+			var enemy_units = state["cities"][invasion_city]["units"].duplicate(true)
+			state["orders"].append({"id": int(state["next_order"]), "source": invasion_city, "target": invasion_source, "units": enemy_units, "general": {}, "fleet": {"transport": 0, "warship": 0}, "fleet_port": -1, "points": [], "segments": [], "sea": false, "elapsed": 0.0, "duration": 10.0, "ration_reserve": 0, "unfed_days": 0, "supplied": true, "march_days_charged": 0, "battle_days_charged": 0, "returning": false, "return_days_charged": 0, "status": "marching", "ai_enemy": true})
+			state["next_order"] += 1
+			log_event("%s的敌军向%s进军。" % [state["cities"][invasion_city]["name"], state["cities"][invasion_source]["name"]])
 	for source in route_graph:
 		for edge in route_graph[source]:
 			var target = int(edge["to"])
