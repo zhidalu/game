@@ -863,6 +863,7 @@ func city_income(city_id: int) -> Dictionary:
 	var hall_level = building_level(city_id, "hall")
 	var tax_rate = int(state.get("tax", {}).get("rate", 20))
 	var tax_base = int(city["population"]) / 150 + hall_level * 5
+	tax_base += building_level(city_id, "village") * 3
 	var loyalty_factor = 0.5 + float(city.get("loyalty", 100)) / 200.0
 	var tax_income = int(float(tax_base) * float(tax_rate) / 20.0 * loyalty_factor)
 	var result = {"gold": 4 + tax_income, "tax": tax_income, "food": 0, "wood": 0, "iron": 0}
@@ -878,7 +879,7 @@ func city_income(city_id: int) -> Dictionary:
 			"mine":
 				result["iron"] += 10 * level
 			"shipyard":
-				result["gold"] += 6 * level
+				result["gold"] += 6 * level + 4 * maxi(0, level - 1)
 			"village":
 				result["gold"] += 8 * level
 				result["food"] += 10 * level
@@ -942,7 +943,7 @@ func recruit(city_id: int, type: String) -> String:
 		return "征兵资源不足。"
 	pay(data)
 	city["population"] -= 10
-	var duration = float(data.get("seconds", 12.0))
+	var duration = float(data.get("seconds", 12.0)) * maxf(.55, 1.0 - building_level(city_id, "barracks") * .1)
 	city["jobs"].append({"kind": "unit", "type": type, "remaining": duration, "duration": duration})
 	log_event("%s正在训练%s。" % [city["name"], data["name"]])
 	save()

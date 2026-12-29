@@ -1205,7 +1205,7 @@ func building_effect_text(type: String, level: int) -> String:
 	var iron_bonus = float(city["bonus"][2])
 	match type:
 		"hall":
-			return "%d级合计约增加%d金币/日，并允许本城其他建筑最高建至议政厅等级+1。" % [level, int(5 * gold_bonus * level)]
+			return "%d级提高本城居民税基，约增加%d金币/日，并允许其他建筑继续升级。" % [level, int(5 * gold_bonus * level)]
 		"housing":
 			return "%d级合计增加%d人口容量，不直接增加金币或资源产量。" % [level, 400 * level]
 		"farm":
@@ -1217,13 +1217,13 @@ func building_effect_text(type: String, level: int) -> String:
 		"mine":
 			return "%d级合计约增加%d铁矿/日（含本城地形加成）。" % [level, int(10 * iron_bonus * level)]
 		"barracks":
-			return "本城征兵设施。当前%d级，1级可征召基础兵种，2级开放重矛兵、骑兵和投石车，3级开放王家卫士。" % level
+			return "本城征兵设施。当前%d级，训练时间减少%d%%。1级开放基础兵种，2级开放重矛兵、骑兵和投石车，3级开放王家卫士。" % [level, mini(30, level * 10)]
 		"walls":
 			return "%d级使守城方耐久增加%d%%，城墙也会提高投石车的攻城收益。" % [level, 15 * level]
 		"village":
-			return "%d级合计增加%d人口容量、约%d金币/日和%d粮/日（含本城地形加成）。" % [level, 600 * level, int(8 * gold_bonus * level), int(10 * food_bonus * level)]
+			return "%d级增加%d人口容量、税基和约%d金币/日、%d粮/日（含本城地形加成）。" % [level, 600 * level, int(8 * gold_bonus * level), int(10 * food_bonus * level)]
 		"shipyard":
-			return "%d级合计约增加%d金币/日，并开放本城运输帆船与护航战船建造。出海调兵从此港口出发。" % [level, int(6 * gold_bonus * level)]
+			return "%d级合计约增加%d金币/日，提升港口贸易收益，并开放运输帆船与护航战船建造。" % [level, int(6 * gold_bonus * level)]
 	return Simulation.BUILDINGS[type]["role"]
 
 
