@@ -14,6 +14,12 @@ const OBJECTIVES = [
 	{"id": "fleet", "name": "海上航线", "detail": "拥有 2 艘战船", "target": 2, "reward": 320}
 ]
 const NATION_TRAITS = ["农耕传统", "林业传统", "矿业传统", "海商传统", "军团传统"]
+const POLICIES = {
+	"development": {"name": "开垦令", "detail": "每日额外获得木材和粮食，建设速度更快"},
+	"military": {"name": "军备令", "detail": "军队战力提高，驻军粮草消耗增加"},
+	"trade": {"name": "商贸令", "detail": "商路和关税收入提高，居民税收略降"},
+	"relief": {"name": "赈济令", "detail": "人口与民心恢复更快，财政收入下降"}
+}
 const BUILDINGS = {
 	"hall":
 	{"name": "议政厅", "gold": 90, "wood": 55, "iron": 18, "seconds": 28.0, "role": "提高税收与建设上限"},
@@ -241,7 +247,8 @@ func generate_initial_state() -> Dictionary:
 		"tax": {"rate": 20, "last_revenue": 0},
 		"objectives": {"settle": false, "population": false, "frontier": false, "fleet": false},
 		"diplomacy": {},
-		"trade_routes": []
+		"trade_routes": [],
+		"policy": "development"
 	}
 
 
@@ -388,6 +395,8 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		defaults["diplomacy"] = {}
 	if not defaults.has("trade_routes"):
 		defaults["trade_routes"] = []
+	if not defaults.has("policy"):
+		defaults["policy"] = "development"
 	for key in defaults:
 		if not parsed.has(key):
 			parsed[key] = defaults[key]
@@ -401,6 +410,8 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		parsed["diplomacy"] = defaults["diplomacy"].duplicate(true)
 	if not parsed["trade_routes"] is Array:
 		parsed["trade_routes"] = []
+	if str(parsed.get("policy", "development")) not in POLICIES:
+		parsed["policy"] = "development"
 	for city in parsed["cities"]:
 		if not city.has("specialization"):
 			city["specialization"] = city_specialization(city)
@@ -708,6 +719,18 @@ func establish_trade_pact(nation_id: String) -> String:
 	return ""
 
 
+func set_policy(policy_id: String) -> String:
+	if not POLICIES.has(policy_id):
+		return "政策不存在。"
+	if str(state.get("policy", "development")) == policy_id:
+		return "当前已经执行该政策。"
+	state["policy"] = policy_id
+	log_event("王国颁布%s。" % POLICIES[policy_id]["name"])
+	revision += 1
+	save()
+	return ""
+
+
 func owner_name(owner: String) -> String:
 	for faction in WORLD["factions"]:
 		if faction["id"] == owner:
@@ -847,7 +870,10 @@ func city_income(city_id: int) -> Dictionary:
 		"边境要塞":
 			result["gold"] += 4
 	result["gold"] = int(result["gold"] * float(city["bonus"][0]))
-	result["food"] = int(result["food"] * float(city["bonus"][1])) - unit_count(city["units"])
+	var garrison_food = unit_count(city["units"])
+	if str(state.get("policy", "development")) == "military":
+		garrison_food = ceili(float(garrison_food) * 1.2)
+	result["food"] = int(result["food"] * float(city["bonus"][1])) - garrison_food
 	result["iron"] = int(result["iron"] * float(city["bonus"][2]))
 	return result
 
@@ -1242,6 +1268,8 @@ func battle_tick(battle: Dictionary, delta: float) -> bool:
 				attacking_power += contribution * .35
 		if not bool(order.get("supplied", true)):
 			attacking_power *= .7
+		if str(state.get("policy", "development")) == "military":
+			attacking_power *= 1.12
 		battle["enemy_hp"] -= attacking_power * offense * .8
 		battle["player_hp"] -= power(city["units"]) * defense * .7
 		if float(battle["enemy_hp"]) <= 0 or float(battle["player_hp"]) <= 0:
@@ -1318,6 +1346,7 @@ func advance_day() -> void:
 	var daily_income = {"gold": 0, "food": 0, "wood": 0, "iron": 0}
 	var daily_tax = 0
 	var tax_rate = int(state.get("tax", {}).get("rate", 20))
+	var policy = str(state.get("policy", "development"))
 	for i in range(state["cities"].size()):
 		var city: Dictionary = state["cities"][i]
 		if city["owner"] == "player":
@@ -1326,7 +1355,11 @@ func advance_day() -> void:
 				daily_income[resource] += int(income[resource])
 			daily_tax += int(income["tax"])
 			var population_growth = maxi(0, 12 - maxi(0, tax_rate - 20))
+			if policy == "relief":
+				population_growth += 5
 			city["population"] = mini(population_capacity(i), int(city["population"]) + population_growth)
+			if policy == "relief":
+				city["loyalty"] = mini(100, int(city["loyalty"]) + 1)
 			if tax_rate > 25:
 				city["loyalty"] = maxi(0, int(city["loyalty"]) - ceili(float(tax_rate - 25) / 5.0))
 		elif int(state["day"]) % 4 == 0 and unit_count(city["units"]) < 7:
@@ -1338,6 +1371,13 @@ func advance_day() -> void:
 		state["resources"][resource] = maxi(
 			0, int(state["resources"][resource]) + int(daily_income[resource])
 		)
+	if policy == "development":
+		state["resources"]["wood"] += 18
+		state["resources"]["food"] += 18
+	elif policy == "trade":
+		state["resources"]["gold"] += 15
+	elif policy == "relief":
+		state["resources"]["gold"] = maxi(0, int(state["resources"]["gold"]) - 8)
 	var available_food = int(state["resources"]["food"]) + int(daily_income["food"])
 	if available_food < 0:
 		state["resources"]["food"] = 0

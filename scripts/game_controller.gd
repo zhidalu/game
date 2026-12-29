@@ -776,6 +776,11 @@ func world_sidebar() -> void:
 		else:
 			var claim = button(objective_row, "领取", claim_objective.bind(objective["id"]), true)
 			claim.custom_minimum_size = Vector2(54, 28)
+	section_title_row(sidebar, "王国政策", Simulation.POLICIES[sim.state.get("policy", "development")]["name"])
+	for policy_id in Simulation.POLICIES:
+		var policy = Simulation.POLICIES[policy_id]
+		var policy_button = button(sidebar, "%s  ·  %s" % [policy["name"], policy["detail"]], set_policy.bind(policy_id), policy_id == sim.state.get("policy", "development"))
+		policy_button.custom_minimum_size.y = 34
 	label(sidebar, "列国关系", 17)
 	for faction in Simulation.WORLD["factions"]:
 		if faction["id"] == "player":
@@ -863,6 +868,12 @@ func improve_diplomacy(nation_id: String) -> void:
 func establish_trade_pact(nation_id: String) -> void:
 	var error = sim.establish_trade_pact(nation_id)
 	message("商约已签订，商路开始产生每日收入。" if error.is_empty() else error)
+	refresh_sidebar()
+
+
+func set_policy(policy_id: String) -> void:
+	var error = sim.set_policy(policy_id)
+	message("政策已颁布。" if error.is_empty() else error)
 	refresh_sidebar()
 
 
