@@ -194,6 +194,20 @@ func initial_state() -> Dictionary:
 		if baked is Dictionary and baked.get("world_hash", "") == JSON.stringify(WORLD).sha256_text():
 			var saved_state = baked.get("state")
 			if saved_state is Dictionary and saved_state.get("cities", []).size() == WORLD["regions"].size():
+				# Older baked worlds predate diplomacy, objectives, and governors.
+				saved_state.merge({
+					"objectives": {"settle": false, "population": false, "frontier": false, "fleet": false},
+					"diplomacy": {},
+					"trade_routes": [],
+					"policy": "development"
+				}, false)
+				for city in saved_state["cities"]:
+					if not city.has("city_profile_v7"):
+						diversify_city(city, saved_state["cities"].find(city))
+					if not city.has("specialization"):
+						city["specialization"] = city_specialization(city)
+					if not city.has("general"):
+						city["general"] = {}
 				return saved_state
 	return generate_initial_state()
 
@@ -844,6 +858,32 @@ func construct(city_id: int, lot_id: int, type: String) -> String:
 		}
 	)
 	log_event("%s开始%s%s。" % [city["name"], "升级" if level > 1 else "建造", BUILDINGS[type]["name"]])
+	save()
+	return ""
+
+
+func demolish_building(city_id: int, lot_id: int) -> String:
+	if not owned(city_id):
+		return "只能拆除本国城池建筑。"
+	var city: Dictionary = state["cities"][city_id]
+	if lot_id < 0 or lot_id >= city["lots"].size():
+		return "地块不存在。"
+	var lot: Dictionary = city["lots"][lot_id]
+	var type = str(lot.get("type", "empty"))
+	if type.is_empty() or type == "empty" or not BUILDINGS.has(type):
+		return "这里没有可拆除的建筑。"
+	if type == "hall":
+		return "议政厅不能拆除。"
+	if not lot_job(city_id, lot_id).is_empty():
+		return "建筑正在施工，完成后才能拆除。"
+	var level = int(lot.get("level", 1))
+	var cost = construction_cost(type, level)
+	for resource in ["gold", "wood", "iron"]:
+		state["resources"][resource] += int(cost.get(resource, 0) * 0.35)
+	lot["type"] = "empty"
+	lot["level"] = 0
+	lot.erase("planned_type")
+	log_event("%s拆除了%s，回收部分建材。" % [city["name"], BUILDINGS[type]["name"]])
 	save()
 	return ""
 

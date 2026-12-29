@@ -7,6 +7,7 @@ var failures: Array[String] = []
 
 func _initialize() -> void:
 	clear_test_slots()
+	check_fresh_world_defaults()
 	check_world_names_and_capitals()
 	check_tax_rules()
 	check_save_slots()
@@ -96,3 +97,12 @@ func clear_test_slots() -> void:
 func check(condition: bool, message: String) -> void:
 	if not condition:
 		failures.append(message)
+
+
+func check_fresh_world_defaults() -> void:
+	var fresh = Simulation.new().initial_state()
+	for key in ["objectives", "diplomacy", "trade_routes", "policy"]:
+		check(fresh.has(key), "Fresh baked world must include " + key)
+	for city in fresh["cities"]:
+		check(city.has("specialization"), "Fresh city must include specialization")
+		check(city.has("general"), "Fresh city must include a general slot")

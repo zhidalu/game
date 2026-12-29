@@ -4,6 +4,11 @@ const Simulation = preload("res://scripts/kingdom_sim.gd")
 const RealmMap = preload("res://scripts/realm_map.gd")
 const Settlement = preload("res://scripts/settlement_scene.gd")
 var sim: RefCounted
+var world_tab = "realm"
+var nav_panel: PanelContainer
+var nav_body: VBoxContainer
+var build_tray: PanelContainer
+var build_tray_body: VBoxContainer
 var mode = "world"
 var city_id = 0
 var selected_lot = -1
@@ -47,18 +52,30 @@ var ui_clock = 0.0
 var save_clock = 0.0
 var previous_revision = -1
 var market_open = false
+var trade_tab = "trade"
+var army_tab = "garrison"
+var construction_tab = "plan"
+var realm_tab = "overview"
+var diplomacy_nation = ""
+var sidebar_header: VBoxContainer
+var sidebar_actions: HBoxContainer
+var title_font: SystemFont
 var market_nation = ""
 var market_resource = "wood"
 var market_amount = 20
 var market_tariff = 10
 var national_tax_rate = 20
 var market_quote_label: Label
+var market_buy_button: Button
+var market_sell_button: Button
 var build_category = "all"
 var save_window: Window
 var save_list: VBoxContainer
 var save_status: Label
 var delete_slot_dialog: ConfirmationDialog
+var demolish_dialog: ConfirmationDialog
 var pending_delete_slot := 0
+var pending_demolish_lot := -1
 var battle_result_overlay: Control
 var battle_result_order_id := -1
 var header_panel: PanelContainer
@@ -66,21 +83,21 @@ var heading_panel: PanelContainer
 var map_frame: PanelContainer
 var sidebar_panel: PanelContainer
 var footer_panel: PanelContainer
-var sidebar_toggle: Button
-var header_manage_button: Button
 var sidebar_visible := false
 var compact_layout := false
-var previous_compact_layout := false
 var header_identity: Control
-var header_metric_columns: Array[Control] = []
 var header_spacer: Control
 var header_time_box: Control
 var header_actions: HBoxContainer
+var sidebar_tween: Tween
+var status_tween: Tween
 
 
 func _ready() -> void:
 	sim = Simulation.new()
 	city_id = int(sim.state["selected"])
+	title_font = SystemFont.new()
+	title_font.font_names = PackedStringArray(["Microsoft YaHei", "Noto Sans CJK SC", "SimHei"])
 	make_interface()
 	DisplayServer.window_set_min_size(Vector2i(1100, 700))
 	sidebar_visible = false
@@ -94,11 +111,11 @@ func panel(parent: Control, rect: Rect2, color: Color = Color("#171d1c")) -> Pan
 	element.size = rect.size
 	var style = StyleBoxFlat.new()
 	style.bg_color = color
-	style.border_color = Color("#3b504e")
+	style.border_color = Color("#6d6046")
 	style.set_border_width_all(1)
-	style.set_corner_radius_all(8)
+	style.set_corner_radius_all(2)
 	style.shadow_color = Color(0, 0, 0, .30)
-	style.shadow_size = 12
+	style.shadow_size = 8
 	style.content_margin_left = 18
 	style.content_margin_right = 18
 	style.content_margin_top = 14
@@ -113,6 +130,8 @@ func label(
 ) -> Label:
 	var value = Label.new()
 	value.text = text
+	if size >= 18:
+		value.add_theme_font_override("font", title_font)
 	value.add_theme_font_size_override("font_size", size)
 	value.add_theme_color_override("font_color", color)
 	if wrap:
@@ -125,16 +144,22 @@ func label(
 func button(parent: Node, text: String, callback: Callable, accent: bool = false) -> Button:
 	var value = Button.new()
 	value.text = text
-	value.custom_minimum_size = Vector2(0, 40)
+	value.tooltip_text = text
+	value.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	value.custom_minimum_size = Vector2(0, 44)
 	value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	value.add_theme_font_size_override("font_size", 13)
+	value.add_theme_font_size_override("font_size", 14)
+	value.focus_mode = Control.FOCUS_ALL
+	value.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	var style = StyleBoxFlat.new()
-	style.bg_color = Color("#b38b52") if accent else Color("#26383a")
-	style.border_color = Color("#e2c98c") if accent else Color("#45605f")
+	style.bg_color = Color("#705c37") if accent else Color("#202a32")
+	style.border_color = Color("#d7b672") if accent else Color("#4b535a")
 	style.set_border_width_all(1)
-	style.set_corner_radius_all(6)
+	style.set_corner_radius_all(2)
 	style.content_margin_left = 10
 	style.content_margin_right = 10
+	value.add_theme_color_override("font_color", Color("#e9dfcc"))
+	value.add_theme_color_override("font_hover_color", Color("#fff1c9"))
 	value.add_theme_stylebox_override("normal", style)
 	var hover = style.duplicate()
 	hover.bg_color = style.bg_color.lightened(.14)
@@ -146,6 +171,10 @@ func button(parent: Node, text: String, callback: Callable, accent: bool = false
 	disabled.bg_color = Color("#272c2a")
 	disabled.border_color = Color("#45463e")
 	value.add_theme_stylebox_override("disabled", disabled)
+	var focus_style = style.duplicate()
+	focus_style.bg_color = Color(0, 0, 0, 0)
+	focus_style.border_color = Color("#f1d49c")
+	value.add_theme_stylebox_override("focus", focus_style)
 	value.pressed.connect(callback)
 	parent.add_child(value)
 	return value
@@ -178,22 +207,24 @@ func make_interface() -> void:
 	root_ui = Control.new()
 	root_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	layer.add_child(root_ui)
+	apply_interface_theme()
 	var background = ColorRect.new()
 	background.color = Color("#0b1215")
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root_ui.add_child(background)
-	header_panel = panel(root_ui, Rect2(18, 14, 1404, 64), Color("#172527"))
+	header_panel = panel(root_ui, Rect2(18, 14, 1404, 64), Color("#111820"))
 	var header = header_panel
-	var header_row = row(header, 24)
+	var header_row = row(header, 16)
 	header_identity = column(header_row, 0)
 	var identity = header_identity
-	identity.custom_minimum_size.x = 196
-	label(identity, "边境王冠", 20, Color("#ead8ad"))
+	identity.custom_minimum_size.x = 160
+	label(identity, "♜  边境王冠", 21, Color("#ead8ad"))
+	label(identity, "F R O N T I E R   C R O W N", 9, Color("#a99673"))
 	for item in [["gold", "国库"], ["food", "粮仓"], ["wood", "木材"], ["iron", "铁矿"]]:
 		var metric_wrap = PanelContainer.new()
 		metric_wrap.custom_minimum_size = Vector2(94, 42)
 		var metric_style = StyleBoxFlat.new()
-		metric_style.bg_color = Color("#1e3031")
+		metric_style.bg_color = Color("#172027")
 		metric_style.border_color = Color("#354a48")
 		metric_style.set_border_width_all(1)
 		metric_style.set_corner_radius_all(5)
@@ -205,8 +236,7 @@ func make_interface() -> void:
 		header_row.add_child(metric_wrap)
 		var metric = column(metric_wrap, 0)
 		metric.custom_minimum_size.x = 78
-		header_metric_columns.append(metric)
-		label(metric, item[1], 9, Color("#a7bcb3"))
+		label(metric, item[1], 12, Color("#a7bcb3"))
 		metric_labels[item[0]] = label(metric, "", 16, Color("#f0e5c9"))
 	header_actions = row(header_row, 6)
 	header_actions.add_theme_constant_override("separation", 6)
@@ -253,11 +283,15 @@ func make_interface() -> void:
 	scene_input.z_index = 2
 	scene_input.gui_input.connect(on_scene_input)
 	root_ui.add_child(scene_input)
-	sidebar_panel = panel(root_ui, Rect2(0, 98, 394, 714), Color("#101b1ecc"))
+	sidebar_panel = panel(root_ui, Rect2(0, 98, 394, 714), Color("#131b24f5"))
 	sidebar_panel.z_index = 20
+	var drawer = column(sidebar_panel, 14)
+	sidebar_header = column(drawer, 8)
 	sidebar_scroll = ScrollContainer.new()
+	sidebar_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sidebar_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	sidebar_panel.add_child(sidebar_scroll)
+	drawer.add_child(sidebar_scroll)
+	sidebar_actions = row(drawer, 8)
 	sidebar = column(sidebar_scroll, 10)
 	sidebar.custom_minimum_size.x = 344
 	footer_panel = panel(root_ui, Rect2(18, 826, 1404, 30), Color("#101b1ecc"))
@@ -267,59 +301,59 @@ func make_interface() -> void:
 	status_label.add_theme_font_size_override("font_size", 12)
 	status_label.add_theme_color_override("font_color", Color("#abbfba"))
 	status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sidebar_toggle = button(root_ui, "管理", toggle_sidebar, true)
-	sidebar_toggle.z_index = 24
-	sidebar_toggle.custom_minimum_size = Vector2(132, 36)
+	status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	footer.add_child(status_label)
+	nav_panel = panel(root_ui, Rect2(), Color("#121b24f5"))
+	nav_panel.z_index = 24
+	nav_body = column(nav_panel, 7)
+	build_tray = panel(root_ui, Rect2(), Color("#121b24f5"))
+	build_tray.z_index = 23
+	build_tray_body = column(build_tray, 8)
 	root_ui.resized.connect(on_root_resized)
 	call_deferred("layout_interface")
 	update_header()
 
 
 func layout_interface() -> void:
-	if root_ui == null or not is_instance_valid(root_ui):
+	if not is_instance_valid(root_ui):
 		return
-	var viewport_size = root_ui.size
-	var width = maxf(360.0, viewport_size.x)
-	var height = maxf(300.0, viewport_size.y)
-	compact_layout = width < 980.0
-	if compact_layout != previous_compact_layout:
-		if compact_layout:
-			sidebar_visible = false
-		previous_compact_layout = compact_layout
-	var header_margin = 14.0 if width >= 1100.0 else 8.0
-	var side_margin = 18.0 if width >= 1100.0 else 10.0
-	var content_top = 72.0
-	var footer_height = 28.0
-	var content_height = maxf(220.0, height - content_top - footer_height - 6.0)
-	var main_rect = Rect2(0, content_top, width, content_height)
+	var width = maxf(1100, root_ui.size.x)
+	var height = maxf(700, root_ui.size.y)
+	compact_layout = width < 1250
+	var main_rect = Rect2(0, 76, width, height - 110)
 	map_frame.position = main_rect.position
 	map_frame.size = main_rect.size
 	map.position = main_rect.position
 	map.size = main_rect.size
 	viewport_container.position = main_rect.position
 	viewport_container.size = main_rect.size
-	viewport.size = Vector2i(maxi(1, int(main_rect.size.x)), maxi(1, int(main_rect.size.y)))
+	viewport.size = Vector2i(main_rect.size)
 	scene_input.position = main_rect.position
 	scene_input.size = main_rect.size
-	header_panel.position = Vector2(header_margin, 10)
-	header_panel.size = Vector2(width - header_margin * 2.0, 64)
-	heading_panel.position = Vector2(side_margin, 78)
-	heading_panel.size = Vector2(minf(560.0, width - side_margin * 2.0), 68)
-	footer_panel.position = Vector2(side_margin, height - footer_height - 4.0)
-	footer_panel.size = Vector2(width - side_margin * 2.0, footer_height)
-	var panel_width = minf(394.0, maxf(300.0, width - side_margin * 2.0)) if compact_layout else minf(394.0, maxf(330.0, width * .30))
-	sidebar_panel.position = Vector2(width - panel_width - side_margin, content_top + 8.0)
-	sidebar_panel.size = Vector2(panel_width, content_height)
-	sidebar_panel.visible = sidebar_visible
-	sidebar_toggle.visible = false
+	header_panel.position = Vector2(0, 0)
+	header_panel.size = Vector2(width, 76)
+	header_panel.z_index = 25
+	header_identity.custom_minimum_size.x = 150
+	header_time_box.custom_minimum_size.x = 180
+	heading_panel.position = Vector2(112, 92)
+	heading_panel.size = Vector2(350 if compact_layout else 420, 70)
 	heading_panel.z_index = 10
-	heading_panel.size.y = 54.0 if mode == "world" else 68.0
-	header_identity.custom_minimum_size.x = 140.0 if compact_layout else 196.0
-	for metric in header_metric_columns:
-		metric.visible = true
-	header_spacer.visible = true
-	header_time_box.custom_minimum_size.x = 92.0 if compact_layout else 116.0
-	footer_panel.visible = false
+	nav_panel.position = Vector2(14, 92)
+	nav_panel.size = Vector2(86, 0)
+	var panel_width = 370.0 if compact_layout else 410.0
+	sidebar_panel.position = Vector2(width - panel_width - 16, 92)
+	sidebar_panel.size = Vector2(panel_width, height - 140)
+	sidebar.custom_minimum_size.x = panel_width - 52
+	sidebar_panel.visible = sidebar_visible
+	footer_panel.position = Vector2(0, height - 34)
+	footer_panel.size = Vector2(width, 34)
+	footer_panel.visible = true
+	var foot_style = footer_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	foot_style.content_margin_top = 6
+	foot_style.content_margin_bottom = 6
+	build_tray.visible = mode == "city" and city_tab == "construction" and construction_tab == "plan" and not market_open and sim.owned(city_id)
+	build_tray.position = Vector2(112, height - 232)
+	build_tray.size = Vector2(width - (panel_width if sidebar_visible else 0.0) - 144, 182)
 
 
 func on_root_resized() -> void:
@@ -331,9 +365,18 @@ func on_root_resized() -> void:
 
 func toggle_sidebar() -> void:
 	sidebar_visible = not sidebar_visible
+	refresh_navigation()
 	layout_interface()
-	if is_instance_valid(header_manage_button):
-		header_manage_button.text = "收起" if sidebar_visible else "管理"
+	if sidebar_visible and is_instance_valid(sidebar_panel):
+		var target_x = sidebar_panel.position.x
+		sidebar_panel.position.x = target_x + 18
+		sidebar_panel.modulate.a = 0.0
+		if sidebar_tween and sidebar_tween.is_valid():
+			sidebar_tween.kill()
+		sidebar_tween = create_tween().set_parallel(true)
+		sidebar_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		sidebar_tween.tween_property(sidebar_panel, "position:x", target_x, 0.18)
+		sidebar_tween.tween_property(sidebar_panel, "modulate:a", 1.0, 0.16)
 
 
 func update_header() -> void:
@@ -365,7 +408,8 @@ func open_save_manager() -> void:
 		save_window = Window.new()
 		save_window.title = "王国存档"
 		save_window.size = Vector2i(760, 610)
-		save_window.min_size = Vector2i(680, 500)
+		save_window.min_size = Vector2i(600, 450)
+		save_window.theme = root_ui.theme
 		save_window.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
 		save_window.close_requested.connect(save_window.hide)
 		root_ui.add_child(save_window)
@@ -375,6 +419,10 @@ func open_save_manager() -> void:
 		margin.add_theme_constant_override("margin_right", 24)
 		margin.add_theme_constant_override("margin_top", 18)
 		margin.add_theme_constant_override("margin_bottom", 18)
+		var background = ColorRect.new()
+		background.color = Color("#111b25")
+		background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		save_window.add_child(background)
 		save_window.add_child(margin)
 		var content = column(margin, 12)
 		label(content, "王国存档", 24, Color("#efdfb9"))
@@ -390,6 +438,10 @@ func open_save_manager() -> void:
 		delete_slot_dialog.title = "删除存档"
 		delete_slot_dialog.confirmed.connect(confirm_delete_slot)
 		save_window.add_child(delete_slot_dialog)
+		demolish_dialog = ConfirmationDialog.new()
+		demolish_dialog.title = "拆除建筑"
+		demolish_dialog.confirmed.connect(confirm_demolish)
+		root_ui.add_child(demolish_dialog)
 	refresh_save_manager()
 	save_window.popup_centered()
 
@@ -400,45 +452,35 @@ func refresh_save_manager() -> void:
 	clear(save_list)
 	for entry in sim.list_save_slots():
 		var slot = int(entry["slot"])
-		var slot_row = row(save_list, 10)
-		var style_panel = PanelContainer.new()
-		style_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var card = PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var style = StyleBoxFlat.new()
-		style.bg_color = Color("#252c28")
-		style.border_color = Color("#4d554b")
+		style.bg_color = Color("#1c2934")
+		style.border_color = Color("#bda272") if slot == sim.active_save_slot else Color("#435363")
 		style.set_border_width_all(1)
-		style.set_corner_radius_all(3)
-		style.content_margin_left = 12
-		style.content_margin_right = 12
-		style.content_margin_top = 8
-		style.content_margin_bottom = 8
-		style_panel.add_theme_stylebox_override("panel", style)
-		slot_row.add_child(style_panel)
-		var line = row(style_panel, 10)
-		var details = column(line, 3)
-		details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var title = "存档 %02d" % slot
+		style.set_content_margin_all(14)
+		card.add_theme_stylebox_override("panel", style)
+		save_list.add_child(card)
+		var body = column(card, 10)
+		var heading = row(body)
+		var title = label(heading, "存档 %02d" % slot, 17)
+		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		if slot == sim.active_save_slot:
-			title += "  ·  当前"
-		label(details, title, 14, Color("#e4d2a9"))
+			label(heading, "当前自动保存", 13, Color("#d8c395"))
 		if bool(entry["exists"]):
-			var summary = "文件损坏，保存可覆盖" if not bool(entry.get("valid", true)) else "第 %d 天  ·  %s" % [int(entry.get("day", 1)), str(entry.get("city", "王国"))]
-			label(details, summary, 11, Color("#aab9ad"))
-			if bool(entry.get("valid", true)):
-				var load_button = button(line, "载入", load_slot_from_ui.bind(slot), true)
-				load_button.custom_minimum_size.x = 72
-			var overwrite_button = button(line, "覆盖保存", save_slot_from_ui.bind(slot))
-			overwrite_button.custom_minimum_size.x = 94
-			var delete_button = button(line, "删除", request_delete_slot.bind(slot))
-			delete_button.custom_minimum_size.x = 72
+			var valid = bool(entry.get("valid", true))
+			var summary = "文件损坏，可覆盖保存" if not valid else "第 %d 天 · %s" % [int(entry.get("day", 1)), str(entry.get("city", "王国"))]
+			note(body, summary, not valid)
+			var actions = row(body, 8)
+			var load_button = button(actions, "载入", load_slot_from_ui.bind(slot), true)
+			load_button.disabled = not valid
+			button(actions, "覆盖保存", save_slot_from_ui.bind(slot))
+			var delete_button = button(actions, "删除", request_delete_slot.bind(slot))
+			delete_button.add_theme_color_override("font_color", Color("#e6a58e"))
 		else:
-			label(details, "空槽位", 11, Color("#89998d"))
-			var create_button = button(line, "保存到此槽", save_slot_from_ui.bind(slot), true)
-			create_button.custom_minimum_size.x = 126
-	if sim.active_save_slot == 0:
-		save_status.text = "当前进度尚未关联存档，关闭窗口后仍可继续游玩。选择空槽保存后会启用自动保存。"
-	else:
-		save_status.text = "当前存档位于 %d 号槽。删除当前槽位后，运行中的进度会保留在内存中。" % sim.active_save_slot
+			note(body, "空槽位")
+			button(body, "保存到此槽", save_slot_from_ui.bind(slot), true)
+	save_status.text = "自动保存写入当前槽位。" if sim.active_save_slot > 0 else "选择槽位保存后启用自动保存。"
 
 
 func save_slot_from_ui(slot: int) -> void:
@@ -474,32 +516,138 @@ func confirm_delete_slot() -> void:
 	refresh_save_manager()
 
 
+func request_demolish(lot_id: int) -> void:
+	if demolish_dialog == null:
+		demolish_dialog = ConfirmationDialog.new()
+		demolish_dialog.title = "拆除建筑"
+		demolish_dialog.confirmed.connect(confirm_demolish)
+		root_ui.add_child(demolish_dialog)
+	pending_demolish_lot = lot_id
+	var lot: Dictionary = sim.state["cities"][city_id]["lots"][lot_id]
+	demolish_dialog.dialog_text = "确定拆除%s吗？建筑将变为空地，并回收约 35%% 的木材、铁矿和金币。" % Simulation.BUILDINGS[lot["type"]]["name"]
+	demolish_dialog.popup_centered()
+
+
+func confirm_demolish() -> void:
+	var error = sim.demolish_building(city_id, pending_demolish_lot)
+	if error.is_empty():
+		selected_lot = -1
+		scene.city(sim.state["cities"][city_id])
+		message("建筑已拆除，部分建材已回收。")
+	else:
+		message(error)
+	refresh_sidebar()
+	pending_demolish_lot = -1
+
+
 func message(text: String) -> void:
 	if not text.is_empty():
 		status_label.text = text
+		status_label.modulate.a = 0.55
+		if status_tween and status_tween.is_valid():
+			status_tween.kill()
+		status_tween = create_tween()
+		status_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		status_tween.tween_property(status_label, "modulate:a", 1.0, 0.22)
 	update_header()
 
 
 func footer_actions() -> void:
 	clear(header_actions)
-	var action_button: Button
-	if mode != "world" and mode != "battle" or route_source >= 0:
-		action_button = button(header_actions, "地图", show_world)
-		action_button.custom_minimum_size = Vector2(66, 30)
+	if mode == "city" and sim.owned(city_id):
+		var move_button = button(header_actions, "出征调兵", begin_route, true)
+		move_button.custom_minimum_size = Vector2(100, 42)
+	elif mode != "battle":
+		var home_button = button(header_actions, "返回王都", open_city.bind(int(Simulation.WORLD["start"])))
+		home_button.custom_minimum_size = Vector2(100, 42)
 	if mode == "city":
-		var city: Dictionary = sim.state["cities"][city_id]
-		if city["owner"] == "player":
-			action_button = button(header_actions, "调兵", begin_route, true)
-			action_button.custom_minimum_size = Vector2(66, 30)
-		status_label.text = "左键拖动画面 · 单击选择 · 右键旋转 · 滚轮缩放"
+		status_label.text = "左键拖动视角    ·    右键旋转    ·    滚轮缩放    ·    单击建筑查看详情"
 	else:
-		status_label.text = "" if sim.state["logs"].is_empty() else sim.state["logs"][0]
-	if mode != "battle":
-		action_button = button(header_actions, "市场" if not market_open else "关闭市场", toggle_market, market_open)
-		action_button.custom_minimum_size = Vector2(70, 30)
-		header_manage_button = button(header_actions, "收起" if sidebar_visible else "管理", toggle_sidebar, sidebar_visible)
-		header_manage_button.custom_minimum_size = Vector2(70, 30)
-	status_label.text = "" if status_label.text.is_empty() else status_label.text
+		status_label.text = "拖动探索疆域    ·    滚轮缩放    ·    点击城池进入领地"
+	refresh_navigation()
+	layout_interface()
+
+
+func navigate(section: String) -> void:
+	if section == "world":
+		show_world()
+		return
+	if section == "market":
+		if not market_open:
+			toggle_market()
+		else:
+			market_open = false
+	elif section in ["realm", "policies", "diplomacy", "orders"]:
+		if mode != "world" or route_source >= 0:
+			show_world()
+		market_open = false
+		world_tab = section
+	else:
+		market_open = false
+		city_tab = section
+	sidebar_visible = true
+	sidebar_scroll.scroll_vertical = 0
+	refresh_sidebar()
+	footer_actions()
+
+
+func refresh_navigation() -> void:
+	clear(nav_body)
+	label(nav_body, "王  冠", 12, Color("#c5ae7e"))
+	var items = [["realm", "王国"], ["policies", "政令"], ["diplomacy", "外交"], ["orders", "军情"], ["market", "贸易"]]
+	if mode == "city":
+		items = [["realm", "王国"], ["overview", "城池"], ["construction", "建设"], ["army", "驻军"], ["navy", "海军"], ["market", "贸易"]]
+	if mode == "battle":
+		items = []
+	for item in items:
+		var current_section = (world_tab if sidebar_visible else "realm") if mode == "world" else city_tab
+		var active = (item[0] == "market" and market_open and sidebar_visible) or (not market_open and item[0] == current_section)
+		var nav = button(nav_body, item[1], navigate.bind(item[0]), active)
+		nav.custom_minimum_size = Vector2(48, 62)
+		nav.text = ""
+		var nav_content = VBoxContainer.new()
+		nav_content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		nav_content.offset_top = 6
+		nav_content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		nav.add_child(nav_content)
+		var icon = TextureRect.new()
+		var icons = {"world":"map", "realm":"crown", "policies":"scroll", "diplomacy":"flag", "orders":"route", "market":"coins", "overview":"building-castle", "construction":"hammer", "army":"swords", "navy":"sailboat"}
+		icon.texture = load("res://assets/ui/icons/" + icons[item[0]] + ".svg")
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon.custom_minimum_size = Vector2(28, 24)
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		nav_content.add_child(icon)
+		var nav_label = label(nav_content, item[1], 13, Color("#e4d6b8"))
+		nav_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		nav_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		nav.tooltip_text = "打开" + item[1]
+	var collapse = button(nav_body, "收起" if sidebar_visible else "展开", toggle_sidebar)
+	collapse.custom_minimum_size = Vector2(48, 42)
+
+
+func refresh_build_tray() -> void:
+	clear(build_tray_body)
+	if mode != "city" or city_tab != "construction" or market_open:
+		return
+	var top = row(build_tray_body, 6)
+	for item in [["all", "全部"], ["living", "民生"], ["industry", "生产"], ["military", "军事"]]:
+		var category = button(top, item[1], set_build_category.bind(item[0]), build_category == item[0])
+		category.custom_minimum_size = Vector2(60, 32)
+	var scroll = ScrollContainer.new()
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.custom_minimum_size.y = 112
+	build_tray_body.add_child(scroll)
+	var cards = row(scroll, 8)
+	var groups = {"living": ["hall", "housing", "village", "market"], "industry": ["farm", "lumber", "mine"], "military": ["barracks", "walls", "shipyard"]}
+	for type in Simulation.BUILDINGS:
+		if build_category != "all" and type not in groups[build_category]:
+			continue
+		var card = building_card(cards, type, Simulation.BUILDINGS[type]["name"], "直接选址", start_placement.bind(type), build_type == type)
+		card.custom_minimum_size = Vector2(112, 96)
+		var body = card.get_child(0)
+		body.get_child(0).custom_minimum_size = Vector2(96, 48)
+		body.get_child(2).hide()
 
 
 func show_world() -> void:
@@ -530,6 +678,7 @@ func show_world() -> void:
 
 
 func open_city(id: int) -> void:
+	sidebar_visible = true
 	dismiss_battle_result()
 	left_drag_active = false
 	left_dragging = false
@@ -616,6 +765,8 @@ func on_scene_input(event: InputEvent) -> void:
 						if picked >= 0:
 							selected_lot = picked
 							city_tab = "construction"
+							construction_tab = "plan"
+							sidebar_visible = true
 							scene.city(sim.state["cities"][city_id], selected_lot)
 							refresh_sidebar()
 	elif event is InputEventMouseMotion:
@@ -634,52 +785,70 @@ func on_scene_input(event: InputEvent) -> void:
 
 
 func refresh_sidebar() -> void:
+	refresh_navigation()
+	refresh_build_tray()
+	layout_interface()
 	clear(sidebar)
+	clear(sidebar_header)
+	clear(sidebar_actions)
 	job_labels.clear()
 	battle_bars.clear()
+	var title = "王国政务"
+	var subtitle = "灰松王国"
 	if market_open and mode != "battle":
+		title = "资源与贸易"
+		subtitle = "国库、市场与财政"
+	elif mode == "battle":
+		title = "战场指挥"
+		subtitle = section_title.text
+	elif mode == "world":
+		title = {"realm":"王国政务", "policies":"王国政令", "diplomacy":"列国外交", "orders":"军情与行军"}.get(world_tab, "王国政务")
+		if route_source >= 0:
+			title = "行军规划"
+			subtitle = sim.state["cities"][route_source]["name"]
+	else:
+		var city: Dictionary = sim.state["cities"][city_id]
+		title = {"overview":"城池总览", "construction":"领地建设", "army":"驻军与征募", "navy":"港口与舰队"}.get(city_tab, "领地管理")
+		subtitle = city["name"] + " · " + sim.owner_name(city["owner"])
+	var heading = row(sidebar_header, 8)
+	var text = column(heading, 4)
+	label(text, title, 22, Color("#f0e5cf"))
+	label(text, subtitle, 13, Color("#a8b7c5"), true)
+	var close_button = button(heading, "×", toggle_sidebar)
+	close_button.size_flags_horizontal = Control.SIZE_SHRINK_END
+	close_button.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	close_button.custom_minimum_size = Vector2(36, 36)
+	if market_open and mode != "battle":
+		panel_tabs(sidebar_header, [["trade", "交易"], ["tax", "税制"], ["stock", "库存"]], trade_tab, set_trade_tab)
 		market_sidebar()
-		return
-	if mode == "battle":
+	elif mode == "battle":
 		battle_sidebar()
-		return
-	if mode == "world":
+	elif mode == "world":
 		if route_source >= 0:
 			route_sidebar()
 		else:
 			world_sidebar()
-		return
-	var city: Dictionary = sim.state["cities"][city_id]
-	label(sidebar, "领地  /  " + sim.owner_name(city["owner"]), 12, Color("#c0a779"))
-	label(sidebar, city["name"], 25, Color("#eee2c6"))
-	label(sidebar, "%s · %s · %s%s" % [city["terrain"], city.get("prosperity", "城镇"), city.get("specialization", "农业重镇"), " · 通航" if city["coastal"] or city.get("river_access", false) else ""], 11, Color("#abb2a0"))
-	var tabs = row(sidebar, 5)
-	for item in [["overview", "总览"], ["construction", "建设"], ["army", "驻军"], ["navy", "海军"]]:
-		var value = button(tabs, item[1], set_tab.bind(item[0]), city_tab == item[0])
-		value.custom_minimum_size.x = 76
-		value.custom_minimum_size.y = 40
-	if not city["jobs"].is_empty():
-		label(sidebar, "城市队列", 16, Color("#dfcea9"))
-		for job in city["jobs"]:
-			var name = {"clearing": "伐木开荒", "expansion": "城池拓建"}.get(job["kind"], "")
-			if job["kind"] == "building":
-				name = Simulation.BUILDINGS[job["type"]]["name"]
-			elif job["kind"] == "unit":
-				name = Simulation.UNITS[job["type"]]["name"]
-			elif job["kind"] == "ship":
-				name = Simulation.SHIPS[job["type"]]["name"]
-			var text = label(sidebar, "", 12, Color("#b4c8bf"))
-			job_labels.append({"label": text, "job": job, "name": name})
-	match city_tab:
-		"overview":
-			overview_sidebar()
-		"construction":
-			construction_sidebar()
-		"army":
-			army_sidebar()
-		"navy":
-			navy_sidebar()
+	else:
+		match city_tab:
+			"overview": overview_sidebar()
+			"construction": construction_sidebar()
+			"army": army_sidebar()
+			"navy": navy_sidebar()
+		city_job_queue()
+	sidebar_actions.visible = sidebar_actions.get_child_count() > 0
 	update_dynamic()
+	animate_sidebar_content()
+
+
+func animate_sidebar_content() -> void:
+	if not sidebar_visible or not is_instance_valid(sidebar):
+		return
+	sidebar.modulate.a = 0.82
+	if sidebar_tween and sidebar_tween.is_valid():
+		sidebar_tween.kill()
+	sidebar_tween = create_tween()
+	sidebar_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	sidebar_tween.tween_property(sidebar, "modulate:a", 1.0, 0.14)
 
 
 func section_title_row(parent: Node, title: String, detail: String = "") -> void:
@@ -694,8 +863,8 @@ func information_card(parent: Node, title: String, main: String, detail: String,
 	var card = PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var style = StyleBoxFlat.new()
-	style.bg_color = Color("#2a302b")
-	style.border_color = Color("#525348")
+	style.bg_color = Color("#18222b")
+	style.border_color = Color("#424b50")
 	style.set_border_width_all(1)
 	style.set_corner_radius_all(3)
 	style.content_margin_left = 12
@@ -724,6 +893,7 @@ func set_build_category(category: String) -> void:
 
 
 func set_tab(tab: String) -> void:
+	sidebar_visible = true
 	if city_tab != tab:
 		sidebar_scroll.scroll_vertical = 0
 	city_tab = tab
@@ -731,108 +901,90 @@ func set_tab(tab: String) -> void:
 
 
 func world_sidebar() -> void:
-	label(sidebar, "王国政务", 24, Color("#eee2c6"))
-	label(sidebar, "疆域与国力", 12, Color("#c0a779"))
-	var territory = 0
-	var population = 0
-	var fleet = 0
-	var income = {"gold": 0, "food": 0, "wood": 0, "iron": 0}
-	for i in range(sim.state["cities"].size()):
-		var city: Dictionary = sim.state["cities"][i]
-		if city["owner"] != "player":
-			continue
-		territory += 1
-		population += int(city["population"])
-		fleet += int(city["fleet"]["warship"]) + int(city["fleet"]["transport"])
-		var output = sim.city_income(i)
-		for resource in income:
-			income[resource] += output[resource]
-	var totals = row(sidebar, 8)
-	information_card(totals, "辖区", "%d 城" % territory, "%d 人口" % population)
-	information_card(totals, "舰队", "%d 艘" % fleet, "运输与护航")
-	label(
-		sidebar,
-		(
-			"每日  %d 金  /  %d 粮  /  %d 木  /  %d 铁"
-			% [income["gold"], income["food"], income["wood"], income["iron"]]
-		),
-		12,
-		Color("#a9c4b3"),
-		true
-	)
-	section_title_row(sidebar, "王国目标", "完成后领取奖励")
-	var guide = button(sidebar, "新手指引 · 先建设，再扩张", show_tutorial, true)
-	guide.custom_minimum_size.y = 34
-	for objective in Simulation.OBJECTIVES:
-		var objective_row = row(sidebar, 6)
-		var objective_text = label(
-			objective_row,
-			"%s  ·  %s  ·  %s" % [objective["name"], sim.objective_status(objective), objective["detail"]],
-			12,
-			Color("#9fc7ae") if bool(sim.state["objectives"].get(objective["id"], false)) else Color("#d6d0b9"),
-			true
-		)
-		objective_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		if bool(sim.state["objectives"].get(objective["id"], false)):
-			label(objective_row, "已领取", 11, Color("#7e9c8d"))
+	if world_tab == "realm":
+		panel_tabs(sidebar_header, [["overview", "国力"], ["objectives", "目标"]], realm_tab, set_panel_tab.bind("realm"))
+		if realm_tab == "overview":
+			var territory = 0
+			var population = 0
+			var fleet = 0
+			var income = {"gold":0, "food":0, "wood":0, "iron":0}
+			for i in range(sim.state["cities"].size()):
+				var city: Dictionary = sim.state["cities"][i]
+				if not sim.owned(i):
+					continue
+				territory += 1
+				population += int(city["population"])
+				fleet += int(city["fleet"]["warship"]) + int(city["fleet"]["transport"])
+				var output = sim.city_income(i)
+				for resource in income:
+					income[resource] += int(output[resource])
+			var realm = content_group(sidebar, "疆域与民生")
+			stat_line(realm, "直属领地", "%d 座城池" % territory)
+			stat_line(realm, "总人口", format_resource_amount(population))
+			stat_line(realm, "舰队", "%d 艘" % fleet)
+			var ledger = content_group(sidebar, "每日城池产出")
+			income_ledger(ledger, income)
+			button(sidebar_actions, "进入王都", open_city.bind(int(Simulation.WORLD["start"])), true)
+			button(sidebar_actions, "前往海港", open_city.bind(int(Simulation.WORLD["home_port"])))
 		else:
-			var claim = button(objective_row, "领取", claim_objective.bind(objective["id"]), true)
-			claim.custom_minimum_size = Vector2(54, 28)
-	section_title_row(sidebar, "王国政策", Simulation.POLICIES[sim.state.get("policy", "development")]["name"])
-	for policy_id in Simulation.POLICIES:
-		var policy = Simulation.POLICIES[policy_id]
-		var policy_button = button(sidebar, "%s  ·  %s" % [policy["name"], policy["detail"]], set_policy.bind(policy_id), policy_id == sim.state.get("policy", "development"))
-		policy_button.custom_minimum_size.y = 34
-	label(sidebar, "列国关系", 17)
-	for faction in Simulation.WORLD["factions"]:
-		if faction["id"] == "player":
-			continue
-		var relation_row = row(sidebar, 5)
-		var relation_name = label(relation_row, faction["name"], 12)
-		relation_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		label(relation_row, "%d" % sim.diplomacy_score(faction["id"]), 12, Color("#b4c9ba"))
-		var envoy = button(relation_row, "使团", improve_diplomacy.bind(faction["id"]))
-		envoy.custom_minimum_size = Vector2(54, 28)
-		var pact = button(relation_row, "商约" if faction["id"] not in sim.state["trade_routes"] else "已签", establish_trade_pact.bind(faction["id"]))
-		pact.custom_minimum_size = Vector2(54, 28)
-		pact.disabled = faction["id"] in sim.state["trade_routes"]
-	button(sidebar, "进入灰松王都", open_city.bind(int(Simulation.WORLD["start"])), true)
-	button(sidebar, "前往本国海港", open_city.bind(int(Simulation.WORLD["home_port"])))
-	if not sim.state["orders"].is_empty():
-		label(sidebar, "行军与远征", 17)
+			for objective in Simulation.OBJECTIVES:
+				var body = content_group(sidebar, objective["name"], sim.objective_status(objective))
+				note(body, objective["detail"])
+				var line = row(body)
+				var reward = label(line, "奖励 %d 金" % objective["reward"], 14, Color("#d8c395"))
+				reward.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				var claimed = bool(sim.state["objectives"].get(objective["id"], false))
+				var completed = sim.objective_progress(objective["id"]) >= int(objective["target"])
+				var claim = button(line, "已领取" if claimed else ("领取奖励" if completed else "未完成"), claim_objective.bind(objective["id"]), completed and not claimed)
+				claim.size_flags_horizontal = Control.SIZE_SHRINK_END
+				claim.disabled = claimed or not completed
+			button(sidebar_actions, "经营指引", show_tutorial)
+	elif world_tab == "policies":
+		for policy_id in Simulation.POLICIES:
+			var policy: Dictionary = Simulation.POLICIES[policy_id]
+			var active = policy_id == sim.state.get("policy", "development")
+			var body = content_group(sidebar, policy["name"], "执行中" if active else "")
+			note(body, policy["detail"])
+			var action = button(body, "当前政令" if active else "颁布政令", set_policy.bind(policy_id), not active)
+			action.disabled = active
+	elif world_tab == "diplomacy":
+		if diplomacy_nation.is_empty():
+			diplomacy_nation = Simulation.WORLD["factions"][1]["id"]
+		nation_selector(sidebar_header, diplomacy_nation, select_diplomacy_nation)
+		var body = content_group(sidebar, sim.owner_name(diplomacy_nation))
+		var count = sim.state["cities"].filter(func(city): return city["owner"] == diplomacy_nation).size()
+		stat_line(body, "控制城池", "%d 座" % count)
+		stat_line(body, "国家传统", sim.nation_trait(diplomacy_nation))
+		var score = sim.diplomacy_score(diplomacy_nation)
+		stat_line(body, "外交关系", "%+d" % score, Color("#b8cfae") if score >= 20 else Color("#d8c395"))
+		var pact = diplomacy_nation in sim.state["trade_routes"]
+		stat_line(body, "贸易协定", "已签订" if pact else "未签订")
+		var envoy = content_group(sidebar, "派遣使团")
+		note(envoy, "花费 60 金币，外交关系提高 12。")
+		var action = button(envoy, "派遣使团", improve_diplomacy.bind(diplomacy_nation))
+		action.disabled = int(sim.state["resources"]["gold"]) < 60
+		var trade = content_group(sidebar, "建立商路")
+		note(trade, "关系达到 20 后，可花费 140 金币签约，获得每日商路收入。")
+		var treaty = button(trade, "商约已生效" if pact else "签订商约", establish_trade_pact.bind(diplomacy_nation), not pact)
+		treaty.disabled = pact or score < 20 or int(sim.state["resources"]["gold"]) < 140
+	else:
+		var orders = content_group(sidebar, "行军命令", "%d 支" % sim.state["orders"].size())
+		if sim.state["orders"].is_empty():
+			note(orders, "暂无行军部队。进入本国城池后，使用顶部的出征调兵。")
 		for order in sim.state["orders"]:
-			var value = label(sidebar, "", 12, Color("#b8d5ce"), true)
-			job_labels.append({"label": value, "order": order})
-	var pending: Array = sim.state["battles"].filter(func(b): return not b["over"])
-	for battle in pending:
-		button(
-			sidebar,
-			"查看战场 · " + sim.state["cities"][int(battle["target"])]["name"],
-			open_battle.bind(battle),
-			true
-		)
-	label(sidebar, "列国疆域", 17)
-	var faction_grid = GridContainer.new()
-	faction_grid.columns = 2
-	faction_grid.add_theme_constant_override("h_separation", 10)
-	faction_grid.add_theme_constant_override("v_separation", 3)
-	faction_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sidebar.add_child(faction_grid)
-	for faction in Simulation.WORLD["factions"]:
-		var count = 0
-		for city in sim.state["cities"]:
-			if city["owner"] == faction["id"]:
-				count += 1
-		var line = row(faction_grid, 4)
-		line.custom_minimum_size.y = 27
-		label(line, "●", 13, Color(faction["color"]))
-		var name = label(line, faction["name"], 13)
-		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		label(line, "%d 城 · %s" % [count, sim.nation_trait(faction["id"])], 11, Color("#9fb7ae"))
-	update_dynamic()
+			var body = content_group(orders, sim.state["cities"][int(order["source"])]["name"] + " → " + sim.state["cities"][int(order["target"])]["name"])
+			var value = label(body, "", 14, Color("#b8cfae"), true)
+			job_labels.append({"label":value, "order":order, "compact":true})
+		var pending = sim.state["battles"].filter(func(battle): return not battle["over"])
+		var battles = content_group(sidebar, "交战中", "%d 处" % pending.size())
+		if pending.is_empty():
+			note(battles, "当前没有交战。")
+		for battle in pending:
+			button(battles, sim.state["cities"][int(battle["target"])]["name"] + " · 进入战场", open_battle.bind(battle), true)
 
 
 func toggle_market() -> void:
+	sidebar_visible = true
 	sidebar_scroll.scroll_vertical = 0
 	market_open = not market_open
 	if market_nation.is_empty():
@@ -899,7 +1051,13 @@ func update_market_quote() -> void:
 		return
 	var buying = sim.market_quote(market_nation, market_resource, true, market_amount)
 	var selling = sim.market_quote(market_nation, market_resource, false, market_amount)
-	market_quote_label.text = "买入 %d 金（含本国关税 %d） · 卖出入账 %d 金" % [int(buying["total"]), int(buying["duty"]), int(selling["total"])]
+	market_quote_label.text = "买入支付  %d 金\n其中关税  %d 金\n卖出入账  %d 金" % [int(buying["total"]), int(buying["duty"]), int(selling["total"])]
+	var nation: Dictionary = sim.state["trade"]["nations"][market_nation]
+	var active = sim.state["cities"].any(func(city): return city["owner"] == market_nation)
+	if is_instance_valid(market_buy_button):
+		market_buy_button.disabled = not active or int(nation["stock"][market_resource]) < market_amount or int(sim.state["resources"]["gold"]) < int(buying["total"])
+	if is_instance_valid(market_sell_button):
+		market_sell_button.disabled = not active or int(sim.state["resources"][market_resource]) < market_amount or int(nation["gold"]) < int(selling["total"])
 
 
 func update_market_tariff(value: float) -> void:
@@ -928,52 +1086,84 @@ func perform_trade(buying: bool) -> void:
 	refresh_sidebar()
 
 
+func set_trade_tab(tab: String) -> void:
+	trade_tab = tab
+	sidebar_scroll.scroll_vertical = 0
+	refresh_sidebar()
+
+
 func market_sidebar() -> void:
-	label(sidebar, "资源与市场", 23, Color("#efdfb9"))
-	var names = {"gold": "金币", "food": "粮食", "wood": "木材", "iron": "铁矿"}
-	var income = {"gold": 0, "food": 0, "wood": 0, "iron": 0}
-	for i in sim.state["cities"].size():
-		if sim.owned(i):
-			var output = sim.city_income(i)
-			for resource in income:
-				income[resource] += int(output[resource])
-	label(sidebar, "国库库存与每日城池产出", 15, Color("#d4c5a5"))
-	for resource in names:
-		label(sidebar, "%s  %d    每日 %+d" % [names[resource], int(sim.state["resources"][resource]), int(income[resource])], 13)
-	label(sidebar, "财政与税制", 17, Color("#efdfb9"))
-	label(sidebar, "居民税率 %d%%  ·  上日征收 %d 金" % [int(sim.state["tax"]["rate"]), int(sim.state["tax"]["last_revenue"])], 13)
-	label(sidebar, "税基按人口与议政厅等级计算。超过 20% 后人口增长变慢，超过 25% 后民心每日下降。", 12, Color("#9fb7ae"), true)
-	var tax_row = row(sidebar)
-	var resident_tax = SpinBox.new()
-	resident_tax.min_value = 0
-	resident_tax.max_value = 30
-	resident_tax.step = 5
-	resident_tax.value = int(sim.state["tax"]["rate"])
-	resident_tax.custom_minimum_size.x = 100
-	tax_row.add_child(resident_tax)
-	resident_tax.value_changed.connect(update_national_tax_rate)
-	button(tax_row, "调整居民税", apply_national_tax_rate)
-	label(sidebar, "国际贸易", 17, Color("#efdfb9"))
-	var nation_selector = OptionButton.new()
-	nation_selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sidebar.add_child(nation_selector)
-	for faction in Simulation.WORLD["factions"]:
-		if faction["id"] == "player":
-			continue
-		nation_selector.add_item(faction["name"])
-		var index = nation_selector.item_count - 1
-		nation_selector.set_item_metadata(index, faction["id"])
-		if faction["id"] == market_nation:
-			nation_selector.select(index)
-	nation_selector.item_selected.connect(select_market_nation.bind(nation_selector))
+	var names = {"gold":"金币", "food":"粮草", "wood":"木材", "iron":"铁矿"}
+	if trade_tab == "stock":
+		var income = {"gold":0, "food":0, "wood":0, "iron":0}
+		for i in range(sim.state["cities"].size()):
+			if sim.owned(i):
+				var output = sim.city_income(i)
+				for resource in income:
+					income[resource] += int(output[resource])
+		var stock = content_group(sidebar, "国库库存")
+		for resource in names:
+			stat_line(stock, names[resource], format_resource_amount(int(sim.state["resources"][resource])))
+		var ledger = content_group(sidebar, "每日城池产出")
+		income_ledger(ledger, income)
+		var costs = content_group(sidebar, "一级建筑费用")
+		for type in Simulation.BUILDINGS:
+			var cost = sim.construction_cost(type, 1)
+			label(costs, Simulation.BUILDINGS[type]["name"], 14)
+			resource_cost(costs, cost)
+		return
+	if trade_tab == "tax":
+		var tax = content_group(sidebar, "居民赋税")
+		stat_line(tax, "执行税率", "%d%%" % int(sim.state["tax"]["rate"]))
+		stat_line(tax, "上日征收", "%d 金" % int(sim.state["tax"]["last_revenue"]))
+		var resident_row = row(tax)
+		var resident_tax = SpinBox.new()
+		resident_tax.min_value = 0
+		resident_tax.max_value = 30
+		resident_tax.step = 5
+		resident_tax.suffix = "%"
+		resident_tax.value = national_tax_rate
+		resident_tax.custom_minimum_size = Vector2(110, 44)
+		resident_row.add_child(resident_tax)
+		resident_tax.value_changed.connect(update_national_tax_rate)
+		button(resident_row, "应用居民税", apply_national_tax_rate, true)
+		note(tax, "超过 20% 会放缓人口增长，超过 25% 会降低民心。")
+		var customs = content_group(sidebar, "进口关税")
+		stat_line(customs, "执行税率", "%d%%" % int(sim.state["trade"]["tariff"]))
+		stat_line(customs, "上日收入", "%d 金" % int(sim.state["trade"]["last_revenue"]))
+		var tariff_row = row(customs)
+		var tariff = SpinBox.new()
+		tariff.min_value = 0
+		tariff.max_value = 50
+		tariff.step = 5
+		tariff.suffix = "%"
+		tariff.value = market_tariff
+		tariff.custom_minimum_size = Vector2(110, 44)
+		tariff_row.add_child(tariff)
+		tariff.value_changed.connect(update_market_tariff)
+		button(tariff_row, "应用关税", apply_market_tariff, true)
+		note(customs, "买入报价包含进口关税。较高税率会减少民间贸易量。")
+		return
+	var partner = content_group(sidebar, "贸易对象")
+	nation_selector(partner, market_nation, select_market_nation)
 	var nation: Dictionary = sim.state["trade"]["nations"][market_nation]
-	label(sidebar, "对方国库 %d 金 · 关税 %d%%" % [int(nation["gold"]), int(nation["tariff"])], 13)
+	stat_line(partner, "对方国库", "%s 金" % format_resource_amount(int(nation["gold"])))
+	stat_line(partner, "对方关税", "%d%%" % int(nation["tariff"]))
+	var prices = content_group(sidebar, "市场报价", "买入 10 单位")
 	for resource in ["food", "wood", "iron"]:
 		var quote = sim.market_quote(market_nation, resource, true, 10)
-		label(sidebar, "%s  库存 %d  ·  买入10单位 %d金" % [names[resource], int(nation["stock"][resource]), int(quote["total"])], 13)
+		var line = row(prices)
+		var name = label(line, names[resource], 14)
+		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label(line, "存量 %d" % int(nation["stock"][resource]), 13, Color("#aab9c7"))
+		var price = label(line, "%d 金" % int(quote["total"]), 15, Color("#d8c395"))
+		price.custom_minimum_size.x = 68
+		price.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	var order = content_group(sidebar, "交易订单")
 	var resource_selector = OptionButton.new()
+	resource_selector.custom_minimum_size.y = 44
 	resource_selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sidebar.add_child(resource_selector)
+	order.add_child(resource_selector)
 	for resource in ["food", "wood", "iron"]:
 		resource_selector.add_item(names[resource])
 		var index = resource_selector.item_count - 1
@@ -981,83 +1171,59 @@ func market_sidebar() -> void:
 		if resource == market_resource:
 			resource_selector.select(index)
 	resource_selector.item_selected.connect(select_market_resource.bind(resource_selector))
-	var amount_row = row(sidebar)
-	label(amount_row, "交易数量", 13)
+	var quantity = row(order)
+	var quantity_label = label(quantity, "交易数量", 14)
+	quantity_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var amount = SpinBox.new()
 	amount.min_value = 1
 	amount.max_value = 1000
-	amount.step = 1
 	amount.value = market_amount
-	amount.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	amount_row.add_child(amount)
+	amount.custom_minimum_size = Vector2(130, 44)
+	quantity.add_child(amount)
 	amount.value_changed.connect(update_market_amount)
-	market_quote_label = label(sidebar, "", 12, Color("#acc5b8"), true)
+	market_quote_label = label(order, "", 14, Color("#d8c395"), true)
+	market_buy_button = button(sidebar_actions, "买入", perform_trade.bind(true), true)
+	market_sell_button = button(sidebar_actions, "出售", perform_trade.bind(false))
 	update_market_quote()
-	var actions = row(sidebar)
-	button(actions, "买入", perform_trade.bind(true), true)
-	button(actions, "出售", perform_trade.bind(false))
-	label(sidebar, "本国进口关税", 16, Color("#efdfb9"))
-	label(sidebar, "当前 %d%% · 上日关税收入 %d 金" % [int(sim.state["trade"]["tariff"]), int(sim.state["trade"]["last_revenue"])], 13)
-	label(sidebar, "购入外国物资时按本国税率计入报价。税率升高会减少民间贸易量。", 12, Color("#9fb7ae"), true)
-	var tariff_row = row(sidebar)
-	var tariff = SpinBox.new()
-	tariff.min_value = 0
-	tariff.max_value = 50
-	tariff.step = 5
-	tariff.value = market_tariff
-	tariff.custom_minimum_size.x = 100
-	tariff_row.add_child(tariff)
-	tariff.value_changed.connect(update_market_tariff)
-	button(tariff_row, "设置税率", apply_market_tariff)
 
-	label(sidebar, "建筑资源费用 · 1 级", 15, Color("#d4c5a5"))
-	for type in Simulation.BUILDINGS:
-		var cost = sim.construction_cost(type, 1)
-		var missing: Array = []
-		for resource in ["gold", "wood", "iron"]:
-			var shortfall = int(cost.get(resource, 0)) - int(sim.state["resources"][resource])
-			if shortfall > 0:
-				missing.append("%s %d" % [names[resource], shortfall])
-		var shortage = "" if missing.is_empty() else "  缺 " + "、".join(missing)
-		label(sidebar, "%s  %s%s" % [Simulation.BUILDINGS[type]["name"], cost_text(cost), shortage], 12, Color("#e5ac92") if not missing.is_empty() else Color("#b7c9bb"), true)
+
+func stat_line(parent: Node, title: String, value: String, tint: Color = Color("#e6d5b0")) -> void:
+	var line = row(parent, 10)
+	line.custom_minimum_size.y = 32
+	var name = label(line, title, 14, Color("#b5c3d0"))
+	name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label(line, value, 16, tint)
+	var divider = HSeparator.new()
+	divider.modulate = Color("#46515c80")
+	divider.add_theme_constant_override("separation", 1)
+	parent.add_child(divider)
 
 
 func overview_sidebar() -> void:
 	var city: Dictionary = sim.state["cities"][city_id]
-	var built = 0
 	var inner = 0
 	var outer = 0
 	for lot in city["lots"]:
 		if lot["type"] == "empty":
 			continue
-		built += 1
-		var point = Vector2(lot["position"][0], lot["position"][1])
-		if Simulation.Land.district(point) == "内城":
+		if Simulation.Land.district(Vector2(lot["position"][0], lot["position"][1])) == "内城":
 			inner += 1
 		else:
 			outer += 1
-	section_title_row(sidebar, "城池状况", city.get("prosperity", "城镇"))
-	var metrics = row(sidebar, 8)
-	information_card(metrics, "人口 / 容量", "%d / %d" % [int(city["population"]), sim.population_capacity(city_id)], "民心 %d" % int(city["loyalty"]))
-	information_card(metrics, "驻军 / 军力", "%d 支" % sim.unit_count(city["units"]), "总军力 %d" % int(sim.power(city["units"])), Color("#b7cbb5"))
-	section_title_row(sidebar, "领地概览", "%d 处功能区" % built)
-	var districts = row(sidebar, 8)
-	information_card(districts, "内城", "%d 处" % inner, "城墙内功能区")
-	information_card(districts, "外城", "%d 处" % outer, "城墙外功能区")
-	section_title_row(sidebar, "每日产出", "当地净产量")
+	var people = content_group(sidebar, "领地民生", city.get("prosperity", "城镇"))
+	stat_line(people, "人口 / 容量", "%d / %d" % [int(city["population"]), sim.population_capacity(city_id)])
+	stat_line(people, "民心", "%d / 100" % int(city["loyalty"]))
+	stat_line(people, "驻军 / 总军力", "%d 支 / %d" % [sim.unit_count(city["units"]), int(sim.power(city["units"]))])
+	stat_line(people, "内城 / 外城", "%d / %d 功能区" % [inner, outer])
+	var economy = content_group(sidebar, "每日收支", "本城净产量")
 	var income = sim.city_income(city_id)
-	var first = row(sidebar, 8)
-	information_card(first, "金币", "%+d" % int(income["gold"]), "其中居民税 %d" % int(income["tax"]))
-	information_card(first, "粮食", "%+d" % int(income["food"]), "")
-	var second = row(sidebar, 8)
-	information_card(second, "木材", "%+d" % int(income["wood"]), "")
-	information_card(second, "铁矿", "%+d" % int(income["iron"]), "")
+	income_ledger(economy, income)
+	note(economy, "居民赋税已计入金币收入，当前 %d 金 / 日。" % int(income["tax"]))
 	if sim.owned(city_id):
-		section_title_row(sidebar, "城池事务")
-		button(sidebar, "规划建设与开荒", set_tab.bind("construction"), true)
-		button(sidebar, "管理驻军与整编", set_tab.bind("army"))
+		button(sidebar_actions, "规划建设", set_tab.bind("construction"), true)
+		button(sidebar_actions, "管理驻军", set_tab.bind("army"))
 	else:
-		label(sidebar, "此城由%s管理，可从本国城池规划出征。" % sim.owner_name(city["owner"]), 13, Color("#c6ad94"), true)
+		note(sidebar, "此城由%s管理，可从本国城池规划出征。" % sim.owner_name(city["owner"]))
 
 
 func cost_text(cost: Dictionary) -> String:
@@ -1075,128 +1241,91 @@ func select_lot(index: int) -> void:
 
 func construction_sidebar() -> void:
 	var city: Dictionary = sim.state["cities"][city_id]
-	label(sidebar, "领地建设", 18)
-	label(
-		sidebar,
-		"%s · 拓建 %d / 2" % [city.get("prosperity", "发展城镇"), int(city.get("expansion_stage", 0))],
-		13,
-		Color("#d4c5a5")
-	)
+	panel_tabs(sidebar_header, [["plan", "选址"], ["built", "建筑"], ["land", "拓建"]], construction_tab, set_panel_tab.bind("construction"))
 	if not sim.owned(city_id):
-		label(sidebar, "此领地由其他国家管理。", 13)
+		note(sidebar, "此领地由其他国家管理。")
+		return
+	if construction_tab == "land":
+		var body = content_group(sidebar, "辖区拓建", "%d / 2 阶段" % int(city.get("expansion_stage", 0)))
+		var stage = int(city.get("expansion_stage", 0))
+		if stage < Simulation.EXPANSIONS.size():
+			var cost: Dictionary = Simulation.EXPANSIONS[stage]
+			note(body, "扩大可建设区域，并向外延伸城墙。")
+			resource_cost(body, cost)
+			var expanding = city["jobs"].any(func(job): return job["kind"] == "expansion")
+			var expand = button(body, "正在拓建" if expanding else "拓建辖区与城墙", expand_current_city, true)
+			expand.disabled = expanding or not sim.affordable(cost)
+		else:
+			note(body, "辖区已完成全部拓建。")
+		var clear_land = content_group(sidebar, "林地与道路")
+		note(clear_land, "每棵树提供 6 木材。林地清理完成后即可安排建筑。")
+		button(clear_land, "伐木开荒", start_placement.bind("clearing"))
+		button(clear_land, "修建道路", start_placement.bind("road"))
+		return
+	if construction_tab == "built":
+		var body = content_group(sidebar, "本城功能区", "点击定位与升级")
+		for i in range(city["lots"].size()):
+			var lot: Dictionary = city["lots"][i]
+			if lot["type"] == "empty":
+				continue
+			var line = row(body)
+			var info = column(line, 3)
+			label(info, Simulation.BUILDINGS[lot["type"]]["name"], 15)
+			label(info, "%d 级 · %s" % [int(lot["level"]), Simulation.Land.district(Vector2(lot["position"][0], lot["position"][1]))], 13, Color("#aab9c7"))
+			var locate = button(line, "查看", focus_building.bind(i))
+			locate.size_flags_horizontal = Control.SIZE_SHRINK_END
 		return
 	if not build_type.is_empty():
-		label(
-			sidebar,
-			{"road": "铺设道路", "clearing": "伐木开荒"}.get(
-				build_type, "放置" + Simulation.BUILDINGS.get(build_type, {"name": ""})["name"]
-			),
-			18,
-			Color("#dfc68e")
-		)
-		label(sidebar, "移动鼠标预览，单击放置，左键拖动视角，R 旋转建筑，Esc 结束。", 13, Color("#abc1b4"), true)
-		button(sidebar, "结束建设", cancel_placement)
-	elif selected_lot >= 0 and selected_lot < city["lots"].size():
+		var title = {"road":"铺设道路", "clearing":"伐木开荒"}.get(build_type, Simulation.BUILDINGS.get(build_type, {"name":"建筑"})["name"])
+		var body = content_group(sidebar, title, "正在选址")
+		note(body, "移动鼠标预览，左键确认位置。按 R 旋转，按 Esc 取消。")
+		stat_line(body, "建设费用", cost_text(sim.construction_cost(build_type, 1)) if build_type in Simulation.BUILDINGS else "无需资源")
+		stat_line(body, "当前状态", "等待选择地块")
+		button(sidebar_actions, "取消选址", cancel_placement, true)
+		button(sidebar_actions, "返回建筑目录", cancel_placement)
+		return
+	if not selected_building_type.is_empty():
+		building_details(selected_building_type, city)
+		return
+	if selected_lot >= 0 and selected_lot < city["lots"].size():
 		var lot: Dictionary = city["lots"][selected_lot]
 		if lot["type"] != "empty":
-			var district = Simulation.Land.district(Vector2(lot["position"][0], lot["position"][1]))
-			label(
-				sidebar,
-				(
-					"%s · %d 级 · %s"
-					% [Simulation.BUILDINGS[lot["type"]]["name"], int(lot["level"]), district]
-				),
-				18
-			)
-			label(sidebar, Simulation.BUILDINGS[lot["type"]]["role"], 13, Color("#abc1b4"), true)
-			label(sidebar, "当前效果 · " + building_effect_text(lot["type"], int(lot["level"])), 13, Color("#e0d7c1"), true)
-			label(
-				sidebar,
-				scene.art.district_description(lot["type"], int(lot["level"])),
-				13,
-				Color("#d4c5a5"),
-				true
-			)
+			var body = content_group(sidebar, Simulation.BUILDINGS[lot["type"]]["name"], "%d 级" % int(lot["level"]))
+			note(body, building_effect_text(lot["type"], int(lot["level"])))
 			if not sim.lot_job(city_id, selected_lot).is_empty():
-				label(sidebar, "正在施工", 14)
+				note(body, "此建筑正在施工。")
 			elif int(lot["level"]) < 3:
 				var next_level = int(lot["level"]) + 1
 				var cost = sim.construction_cost(lot["type"], next_level)
-				label(sidebar, "升至%d级 · %s" % [next_level, building_effect_text(lot["type"], next_level)], 12, Color("#bfc4ae"), true)
-				var missing = []
-				for resource in ["gold", "wood", "iron"]:
-					var amount = int(cost.get(resource, 0)) - int(sim.state["resources"][resource])
-					if amount > 0:
-						missing.append("%d%s" % [amount, {"gold":"金币", "wood":"木材", "iron":"铁矿"}[resource]])
-				var level_locked = lot["type"] != "hall" and next_level > sim.building_level(city_id, "hall") + 1
-				if not missing.is_empty():
-					label(sidebar, "升级缺少" + "、".join(missing), 12, Color("#e5ac92"), true)
-				elif level_locked:
-					label(sidebar, "需要先提升议政厅等级。", 12, Color("#e5ac92"), true)
-				var upgrade = button(sidebar, "升级功能区 · " + cost_text(cost), construct.bind(lot["type"]), true)
-				upgrade.disabled = not missing.is_empty() or level_locked
-	var stage = int(city.get("expansion_stage", 0))
-	if stage < Simulation.EXPANSIONS.size():
-		var cost: Dictionary = Simulation.EXPANSIONS[stage]
-		var expanding = city["jobs"].any(func(job): return job["kind"] == "expansion")
-		var expand_button = button(
-			sidebar,
-			"拓建中" if expanding else "拓建辖区与城墙 · " + cost_text(cost),
-			expand_current_city,
-			true
-		)
-		expand_button.disabled = expanding or not sim.affordable(cost)
-	label(sidebar, "建设前清理林地。每棵树提供 6 木材。", 12, Color("#abb7a4"), true)
-	button(sidebar, "伐木开荒 · 圈选林地", start_placement.bind("clearing"), build_type == "clearing")
-	section_title_row(sidebar, "建设项目", "点击卡片选择")
-	var categories = row(sidebar, 4)
-	for item in [["all", "全部"], ["living", "民生"], ["industry", "生产"], ["military", "军事"]]:
-		button(categories, item[1], set_build_category.bind(item[0]), build_category == item[0])
-	var grid = GridContainer.new()
-	grid.columns = 2
-	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sidebar.add_child(grid)
-	if not selected_building_type.is_empty():
-		building_details(selected_building_type, city)
-	for type in Simulation.BUILDINGS:
-		var groups = {"living": ["hall", "housing", "village", "market"], "industry": ["farm", "lumber", "mine"], "military": ["barracks", "walls", "shipyard"]}
-		if build_category != "all" and type not in groups[build_category]:
-			continue
-		var data: Dictionary = Simulation.BUILDINGS[type]
-		var value = building_card(
-			grid,
-			type,
-			data["name"],
-			cost_text(sim.construction_cost(type, 1)),
-			show_building_details.bind(type),
-			selected_building_type == type
-		)
-		value.tooltip_text = "查看功能、费用、工期和建设条件。"
-	button(sidebar, "修建道路", start_placement.bind("road"), build_type == "road")
-	if city["coastal"] or city.get("river_access", false):
-		label(sidebar, "港口需紧贴海岸或通航河岸。", 12, Color("#a2c8c9"), true)
-	label(sidebar, "城镇与乡村", 16)
-	var built_grid = GridContainer.new()
-	built_grid.columns = 2
-	sidebar.add_child(built_grid)
-	for i in range(city["lots"].size()):
-		var lot: Dictionary = city["lots"][i]
-		if lot["type"] == "empty":
-			continue
-		building_card(
-			built_grid,
-			lot["type"],
-			Simulation.BUILDINGS[lot["type"]]["name"],
-			"%d 级 · 点击查看" % int(lot["level"]),
-			focus_building.bind(i),
-			selected_lot == i
-		)
+				var upgrade = content_group(sidebar, "升级后", "%d 级" % next_level)
+				note(upgrade, building_effect_text(lot["type"], next_level))
+				resource_cost(upgrade, cost)
+				var locked = lot["type"] != "hall" and next_level > sim.building_level(city_id, "hall") + 1
+				if locked:
+					note(upgrade, "需要先提升议政厅等级。", true)
+				var action = button(sidebar_actions, "升级至 %d 级" % next_level, construct.bind(lot["type"]), true)
+				action.disabled = locked or not sim.affordable(cost)
+			else:
+				note(body, "建筑已达最高等级。")
+			if lot["type"] != "hall" and sim.lot_job(city_id, selected_lot).is_empty():
+				var demolish = button(sidebar_actions, "拆除建筑", request_demolish.bind(selected_lot))
+				demolish.add_theme_color_override("font_color", Color("#e6a58e"))
+			return
+	var guide = content_group(sidebar, "规划功能区")
+	note(guide, "从下方图片目录选择建筑，可查看用途、费用与选址条件。")
+	var tools = content_group(sidebar, "土地准备")
+	button(tools, "伐木开荒", start_placement.bind("clearing"))
+	button(tools, "修建道路", start_placement.bind("road"))
+	note(tools, "林地清理完成后可建设。每棵树提供 6 木材。")
 
 
 func show_building_details(type: String) -> void:
+	sidebar_visible = true
+	sidebar_scroll.scroll_vertical = 0
 	cancel_placement()
 	selected_lot = -1
 	selected_building_type = type
+	construction_tab = "plan"
 	refresh_sidebar()
 
 
@@ -1231,45 +1360,33 @@ func building_effect_text(type: String, level: int) -> String:
 
 func building_details(type: String, city: Dictionary) -> void:
 	var data: Dictionary = Simulation.BUILDINGS[type]
-	label(sidebar, "建筑详情", 17, Color("#dfc68e"))
-	var content = row(sidebar, 12)
 	var picture = TextureRect.new()
 	picture.texture = load("res://assets/ui/buildings/" + type + ".png")
-	picture.custom_minimum_size = Vector2(92, 82)
+	picture.custom_minimum_size = Vector2(0, 130)
 	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	content.add_child(picture)
-	var description = VBoxContainer.new()
-	description.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	content.add_child(description)
-	label(description, data["name"], 17)
-	label(description, data["role"], 12, Color("#b7c9bb"), true)
-	label(sidebar, "建成后功能", 13, Color("#dfc68e"))
-	label(sidebar, building_effect_text(type, 1), 13, Color("#e0d7c1"), true)
+	sidebar.add_child(picture)
+	var effect = content_group(sidebar, data["name"], "新建 1 级")
+	note(effect, building_effect_text(type, 1))
 	var cost = sim.construction_cost(type, 1)
-	label(sidebar, "新建1级 · %s · 工期约%d秒" % [cost_text(cost), ceili(float(cost["seconds"]))], 12, Color("#bac9b8"), true)
-	if type == "hall":
-		label(sidebar, "议政厅升级也会提高本城其他功能区的等级上限。", 12, Color("#bac9b8"), true)
-	elif type == "shipyard":
-		label(sidebar, "港口需建在海岸或通航大河岸边，本城还需具备通航水岸。", 12, Color("#a6cbd1"), true)
-	else:
-		label(sidebar, "选址需满足空地、坡度和城墙距离要求；林地要先开荒。", 12, Color("#bac9b8"), true)
-	var missing = []
-	for resource in ["gold", "wood", "iron"]:
-		var amount = int(cost.get(resource, 0)) - int(sim.state["resources"][resource])
-		if amount > 0:
-			missing.append("%d%s" % [amount, {"gold":"金币", "wood":"木材", "iron":"铁矿"}[resource]])
-	var shortage = "" if missing.is_empty() else "缺少" + "、".join(missing)
-	if not shortage.is_empty():
-		label(sidebar, shortage, 12, Color("#e5ac92"), true)
+	var expense = content_group(sidebar, "建设投入", "约 %d 秒" % ceili(float(cost["seconds"])))
+	resource_cost(expense, cost)
+	if not sim.affordable(cost):
+		note(expense, "红色资源不足，可在贸易中购入。", true)
+	var placement = content_group(sidebar, "选址条件")
 	var locked = type == "shipyard" and not (city["coastal"] or city.get("river_access", false))
-	var action = button(sidebar, "选择位置建设", start_placement.bind(type), true)
-	action.disabled = locked or not sim.affordable(cost)
+	if type == "shipyard":
+		note(placement, "紧贴海岸或通航大河岸边，保留船只出入水面的空间。")
+	else:
+		note(placement, "先清理林地，选择平缓空地，并避开道路、城墙与其他功能区。")
 	if locked:
-		label(sidebar, "本城没有可用港口岸线。", 12, Color("#e5ac92"), true)
+		note(placement, "本城没有可用港口岸线。", true)
+	var action = button(sidebar_actions, "选择位置建设", start_placement.bind(type), true)
+	action.disabled = locked or not sim.affordable(cost)
 
 
 func focus_building(index: int) -> void:
+	construction_tab = "plan"
 	cancel_placement()
 	selected_building_type = ""
 	select_lot(index)
@@ -1280,6 +1397,8 @@ func focus_building(index: int) -> void:
 
 
 func start_placement(type: String) -> void:
+	sidebar_visible = true
+	construction_tab = "plan"
 	placement_has_ground = false
 	build_type = type
 	selected_building_type = ""
@@ -1347,6 +1466,12 @@ func place_at_cursor() -> void:
 	else:
 		error = sim.place_building(city_id, build_type, build_point, build_rotation)
 	if error.is_empty():
+		var placed_type = build_type
+		if placed_type not in ["road", "clearing"]:
+			# 建筑是一次性操作。完成后退出预览，避免误触连续建造同类建筑。
+			build_type = ""
+			road_start = {}
+			scene.clear_preview()
 		scene.city(sim.state["cities"][city_id])
 		refresh_sidebar()
 		message(
@@ -1415,46 +1540,58 @@ func unit_card(parent: Node, type: String) -> HBoxContainer:
 
 func army_sidebar() -> void:
 	var city: Dictionary = sim.state["cities"][city_id]
-	var summary = row(sidebar, 8)
-	information_card(summary, "驻军小队", "%d 支" % sim.unit_count(city["units"]), "每支征召消耗 10 人")
-	information_card(summary, "当前军力", "%d" % int(sim.power(city["units"])), "兵种与等级影响军力", Color("#b7cbb5"))
-	section_title_row(sidebar, "城池将领", "随军出征获得 8% 基础战力")
-	if city.get("general", {}).is_empty():
-		var general_button = button(sidebar, "招募将领 · 180 金币", recruit_general, true)
-		general_button.disabled = int(sim.state["resources"]["gold"]) < 180
+	panel_tabs(sidebar_header, [["garrison", "驻军"], ["recruit", "征募"], ["general", "将领"]], army_tab, set_panel_tab.bind("army"))
+	var owned = sim.owned(city_id)
+	if army_tab == "garrison":
+		var body = content_group(sidebar, "兵力与补给")
+		stat_line(body, "驻军 / 军力", "%d 支 / %d" % [sim.unit_count(city["units"]), int(sim.power(city["units"]))])
+		stat_line(body, "驻军耗粮", "%d / 日" % sim.unit_count(city["units"]))
+		for i in range(city["units"].size()):
+			var unit: Dictionary = city["units"][i]
+			var data: Dictionary = Simulation.UNITS[unit["type"]]
+			var troop = content_group(sidebar, data["name"], "%d 级" % int(unit["level"]))
+			var line = unit_card(troop, unit["type"])
+			var info = column(line, 5)
+			label(info, "%d 支小队" % int(unit["count"]), 18)
+			label(info, "军力 %d" % int(sim.power([unit])), 14, Color("#d8c395"))
+			note(info, data["role"])
+			if owned:
+				var merge = button(troop, "整编升级 · %d 铁" % (int(unit["level"]) * 7), merge_unit.bind(i))
+				merge.disabled = int(unit["count"]) < 2 or int(unit["level"]) >= 3 or int(sim.state["resources"]["iron"]) < int(unit["level"]) * 7
+				merge.tooltip_text = "两支同级小队合并为一支高一级小队，最高三级。"
+		if owned:
+			button(sidebar_actions, "出征调兵", begin_route, true)
+	elif army_tab == "recruit":
+		if not owned:
+			note(sidebar, "此城由其他国家管理。")
+			return
+		var level = sim.building_level(city_id, "barracks")
+		stat_line(sidebar, "本城军营", "%d 级" % level)
+		for type in Simulation.UNITS:
+			var data: Dictionary = Simulation.UNITS[type]
+			var body = content_group(sidebar, data["name"], "需 %d 级军营" % int(data["tier"]))
+			var line = unit_card(body, type)
+			var info = column(line, 5)
+			note(info, data["role"])
+			label(info, "征用 10 人 · %d 秒" % int(data.get("seconds", 12)), 13, Color("#b3c4d2"))
+			resource_cost(body, data)
+			var locked = level < int(data["tier"])
+			var action = button(body, "军营等级不足" if locked else "训练 1 支小队", recruit.bind(type), not locked)
+			action.disabled = locked or not sim.affordable(data) or int(city["population"]) < 10
 	else:
-		var general = city["general"]
-		label(sidebar, "%s · %s" % [general["name"], general["trait"]], 15, Color("#ecd9a8"))
-		label(sidebar, general["bonus"], 12, Color("#a9beb2"), true)
-	section_title_row(sidebar, "驻军编制", "%d 类兵种" % city["units"].size())
-	for i in range(city["units"].size()):
-		var unit: Dictionary = city["units"][i]
-		var data: Dictionary = Simulation.UNITS[unit["type"]]
-		var line = unit_card(sidebar, unit["type"])
-		var info = column(line, 2)
-		label(info, "%s  ·  %d级" % [data["name"], int(unit["level"])], 14, Color("#ebdfc5"))
-		label(info, "%d 支  ·  军力 %d" % [int(unit["count"]), int(sim.power([unit]))], 12, Color("#c6c8b5"))
-		label(info, data["role"], 11, Color("#abb9a8"), true)
-		if sim.owned(city_id):
-			var merge = button(line, "整编", merge_unit.bind(i))
-			merge.size_flags_horizontal = Control.SIZE_SHRINK_END
-			merge.disabled = int(unit["count"]) < 2 or int(unit["level"]) >= 3
-			merge.tooltip_text = "两支同级部队整编，消耗 %d 铁" % (int(unit["level"]) * 7)
-	label(sidebar, "驻军每日消耗%d粮 · 国库现有%d粮" % [sim.unit_count(city["units"]), int(sim.state["resources"]["food"])], 12, Color("#b7c9bb"), true)
-	if not sim.owned(city_id):
-		return
-	section_title_row(sidebar, "征召新兵", "%d 级军营" % sim.building_level(city_id, "barracks"))
-	for type in Simulation.UNITS:
-		var data: Dictionary = Simulation.UNITS[type]
-		var line = unit_card(sidebar, type)
-		var info = column(line, 2)
-		label(info, data["name"], 14, Color("#ebdfc5"))
-		label(info, data["role"], 11, Color("#abb9a8"), true)
-		label(info, "%d金 %d粮 %d木 %d铁  ·  %d秒" % [int(data["gold"]), int(data["food"]), int(data.get("wood", 0)), int(data["iron"]), int(data.get("seconds", 12))], 11, Color("#d3bf98"), true)
-		var value = button(line, "征召", recruit.bind(type), true)
-		value.size_flags_horizontal = Control.SIZE_SHRINK_END
-		value.disabled = sim.building_level(city_id, "barracks") < int(data["tier"]) or not sim.affordable(data)
-		value.tooltip_text = "%s\n需要 %d 级兵营" % [data["role"], int(data["tier"])]
+		var body = content_group(sidebar, "城池将领")
+		if city.get("general", {}).is_empty():
+			note(body, "本城尚无将领。将领随军出征可提供 8% 基础战力。")
+			if owned:
+				resource_cost(body, {"gold":180})
+				var hire = button(sidebar_actions, "招募将领", recruit_general, true)
+				hire.disabled = int(sim.state["resources"]["gold"]) < 180
+		else:
+			var general: Dictionary = city["general"]
+			label(body, general["name"], 20)
+			stat_line(body, "特长", general["trait"])
+			note(body, general["bonus"])
+			note(body, "随军出征提供 8% 基础战力。")
 
 
 func recruit(type: String) -> void:
@@ -1478,44 +1615,29 @@ func merge_unit(index: int) -> void:
 
 func navy_sidebar() -> void:
 	var city: Dictionary = sim.state["cities"][city_id]
-	label(sidebar, "海军与船坞", 18)
+	var body = content_group(sidebar, "驻泊舰队")
+	stat_line(body, "运输帆船", "%d 艘" % int(city["fleet"]["transport"]))
+	stat_line(body, "护航战船", "%d 艘" % int(city["fleet"]["warship"]))
+	stat_line(body, "总运载能力", "%d 支小队" % (int(city["fleet"]["transport"]) * 6))
 	if not city["coastal"] and not city.get("river_access", false):
-		label(sidebar, "这里缺少海岸和通航河流。先将部队调往本国港口，再组织远征。", 14, Color("#b6c6bb"), true)
+		note(sidebar, "此城没有海岸或通航河岸。海军远征需从港口城池出发。", true)
 		return
-	label(
-		sidebar,
-		(
-			"运输帆船  %d 艘\n护航战船  %d 艘\n运载能力  %d 支小队"
-			% [
-				int(city["fleet"]["transport"]),
-				int(city["fleet"]["warship"]),
-				int(city["fleet"]["transport"]) * 6
-			]
-		),
-		17
-	)
 	if not sim.owned(city_id):
 		return
 	var shipyard = sim.building_level(city_id, "shipyard")
 	if shipyard == 0:
-		label(sidebar, "在海岸或大河岸边选择港口位置。", 13, Color("#c8ba94"), true)
-		button(sidebar, "选址建设港口", select_harbor, true)
+		note(sidebar, "尚未建造港口。选择紧贴海岸或通航河岸的空地建设船坞。")
+		button(sidebar_actions, "选址建设港口", select_harbor, true)
 		return
-	label(sidebar, "港口船坞 · %d 级" % shipyard, 16, Color("#b9cdbd"))
 	for type in Simulation.SHIPS:
 		var data: Dictionary = Simulation.SHIPS[type]
-		label(sidebar, data["name"], 16)
-		label(
-			sidebar, "每艘可运载 6 支小队" if type == "transport" else "护航远征，拦截敌方舰队", 12, Color("#a5bcb3")
-		)
-		var value = button(
-			sidebar,
-			"建造   " + cost_text(data) + " · %d秒" % int(data["seconds"]),
-			build_ship.bind(type),
-			true
-		)
-		value.disabled = not sim.affordable(data)
-	label(sidebar, "跨大陆出征需足够运输船与至少一艘护航战船。舰队随行军锁定，登陆后驻泊港口。", 13, Color("#a8beb4"), true)
+		var ship = content_group(sidebar, data["name"], "%d 秒" % int(data["seconds"]))
+		note(ship, "每艘运载 6 支小队" if type == "transport" else "海上护航与交战")
+		resource_cost(ship, data)
+		var action = button(ship, "建造 1 艘", build_ship.bind(type), true)
+		action.disabled = not sim.affordable(data)
+	var rules = content_group(sidebar, "远征条件", "%d 级港口" % shipyard)
+	note(rules, "需要足够运输船，以及至少一艘护航战船。舰队随军出发，登陆后驻泊目标港口。")
 
 
 func select_harbor() -> void:
@@ -1530,6 +1652,7 @@ func build_ship(type: String) -> void:
 
 
 func begin_route() -> void:
+	sidebar_visible = true
 	var source = city_id
 	show_world()
 	route_source = source
@@ -1563,65 +1686,43 @@ func update_route_supply_label() -> void:
 
 
 func route_sidebar() -> void:
-	label(sidebar, "行军规划", 23)
-	label(sidebar, "出发  " + sim.state["cities"][route_source]["name"], 16)
+	var journey = content_group(sidebar, "行军路线")
+	stat_line(journey, "出发", sim.state["cities"][route_source]["name"])
 	if route_target < 0:
-		label(sidebar, "选择一座直接相邻的城池。要攻打外国领地，先把军队调到与敌城相邻的边境城。", 14, Color("#a9bfb6"), true)
+		note(journey, "在地图上选择直接相邻的城池。攻打外国领地前，需先将军队调往相邻的本国边境城。")
 		return
 	var target: Dictionary = sim.state["cities"][route_target]
-	label(sidebar, "目标  " + target["name"], 18, map.owner_color(target["owner"]))
-	label(sidebar, sim.owner_name(target["owner"]), 13, Color("#a9bfb6"))
+	stat_line(journey, "目标", target["name"], map.owner_color(target["owner"]))
+	stat_line(journey, "所属", sim.owner_name(target["owner"]))
 	if not route_preview.get("error", "").is_empty():
-		label(sidebar, route_preview["error"], 14, Color("#d3aa8d"), true)
+		note(journey, route_preview["error"], true)
 		return
-	label(
-		sidebar,
-		(
-			"%s · 预计 %d 秒"
-			% ["海路行军" if route_preview["sea"] else "陆路行军", ceili(route_preview["duration"])]
-		),
-		16,
-		Color("#e0cca0")
-	)
-	var path_names: Array[String] = [sim.state["cities"][route_source]["name"]]
-	for segment in route_preview["segments"]:
-		path_names.append(
-			("≈ " if segment["sea"] else "→ ") + sim.state["cities"][int(segment["to"])]["name"]
-		)
-	label(sidebar, "  ".join(path_names), 12, Color("#aac7bf"), true)
-	label(sidebar, "每支小队每天消耗1粮。出征预扣行军天数加2天，供战斗与撤退使用。", 12, Color("#b5bd9d"), true)
-	label(sidebar, "调出部队", 17)
+	stat_line(journey, "方式", "海路行军" if route_preview["sea"] else "陆路行军")
+	stat_line(journey, "预计耗时", "%d 秒" % ceili(route_preview["duration"]))
+	var troops = content_group(sidebar, "调出部队", "输入小队数量")
 	var units: Array = sim.state["cities"][route_source]["units"]
 	for i in range(units.size()):
 		var unit: Dictionary = units[i]
-		var line = row(sidebar)
-		var name = label(
-			line, "%s Lv.%d" % [Simulation.UNITS[unit["type"]]["name"], int(unit["level"])], 13
-		)
+		var line = row(troops)
+		var name = label(line, "%s Lv.%d\n可用 %d 支" % [Simulation.UNITS[unit["type"]]["name"], int(unit["level"]), int(unit["count"])], 14)
 		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var spin = SpinBox.new()
 		spin.min_value = 0
 		spin.max_value = int(unit["count"])
 		spin.value = int(allocations[i])
-		spin.custom_minimum_size.x = 88
+		spin.custom_minimum_size = Vector2(100, 44)
 		spin.value_changed.connect(allocation_changed.bind(i))
 		line.add_child(spin)
+	var supplies = content_group(sidebar, "运输与粮草")
 	if route_preview["sea"]:
 		var fleet: Dictionary = sim.state["cities"][route_source]["fleet"]
-		label(
-			sidebar,
-			(
-				"可用舰队  %d 运输 / %d 战船\n总运力 %d 支小队"
-				% [int(fleet["transport"]), int(fleet["warship"]), int(fleet["transport"]) * 6]
-			),
-			14,
-			Color("#a6cbd1")
-		)
-	var travel_days = maxi(1, ceili(float(route_preview["duration"]) / Simulation.DAY_SECONDS))
-	route_supply_label = label(sidebar, "", 13, Color("#b7c9bb"), true)
+		stat_line(supplies, "运输船 / 战船", "%d / %d 艘" % [int(fleet["transport"]), int(fleet["warship"])])
+		stat_line(supplies, "运力上限", "%d 支小队" % (int(fleet["transport"]) * 6))
+	route_supply_label = label(supplies, "", 14, Color("#b7c9bb"), true)
 	update_route_supply_label()
-	button(sidebar, "下令出发" if target["owner"] == "player" else "出征攻城", send_order, true)
-	button(sidebar, "查看目标城池", open_city.bind(route_target))
+	note(supplies, "每支小队每日消耗 1 粮。出发时预留行军所需粮草及 2 天战斗、撤退储备。")
+	button(sidebar_actions, "下令出发" if target["owner"] == "player" else "出征攻城", send_order, true)
+	button(sidebar_actions, "查看目标", open_city.bind(route_target))
 
 
 func send_order() -> void:
@@ -1676,7 +1777,6 @@ func open_battle(battle: Dictionary) -> void:
 
 func battle_sidebar() -> void:
 	var battle = active_battle
-	label(sidebar, "战场指挥", 23)
 	if battle.is_empty():
 		return
 	var naval = battle["stage"] == "sea"
@@ -1691,7 +1791,7 @@ func battle_sidebar() -> void:
 		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var number = label(heading, "", 12, Color("#d2d6c8"))
 		var bar = ProgressBar.new()
-		bar.custom_minimum_size = Vector2(320, 20)
+		bar.custom_minimum_size = Vector2(0, 22)
 		bar.show_percentage = false
 		var background = StyleBoxFlat.new()
 		background.bg_color = Color("#263737")
@@ -1719,7 +1819,7 @@ func battle_sidebar() -> void:
 				value.tooltip_text = {
 					"guard": "降低双方伤害，减少我方损失", "advance": "增加输出和承伤", "flank": "平衡输出与防御"
 				}[item[0]]
-		button(sidebar, "撤军", retreat)
+		button(sidebar_actions, "撤军", retreat)
 	update_dynamic()
 
 
@@ -1751,6 +1851,7 @@ func show_battle_result(battle: Dictionary) -> void:
 	battle_result_order_id = order_id
 	battle_result_overlay = Control.new()
 	battle_result_overlay.name = "BattleResultOverlay"
+	battle_result_overlay.z_index = 60
 	battle_result_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	battle_result_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	root_ui.add_child(battle_result_overlay)
@@ -1766,10 +1867,10 @@ func show_battle_result(battle: Dictionary) -> void:
 	var card = PanelContainer.new()
 	card.custom_minimum_size = Vector2(700, 500)
 	var card_style = StyleBoxFlat.new()
-	card_style.bg_color = Color("#17282a")
+	card_style.bg_color = Color("#17232e")
 	card_style.border_color = Color("#d1ad68")
 	card_style.set_border_width_all(2)
-	card_style.set_corner_radius_all(12)
+	card_style.set_corner_radius_all(3)
 	card_style.shadow_color = Color(0, 0, 0, .55)
 	card_style.shadow_size = 28
 	card.add_theme_stylebox_override("panel", card_style)
@@ -1841,25 +1942,15 @@ func update_dynamic() -> void:
 			continue
 		if item.has("job"):
 			item["label"].text = (
-				"%s  ·  剩余 %d 秒" % [item["name"], ceili(float(item["job"]["remaining"]))]
+				("%d 秒" % ceili(float(item["job"]["remaining"]))) if item.get("compact", false) else ("%s · 剩余 %d 秒" % [item["name"], ceili(float(item["job"]["remaining"]))])
 			)
 		else:
 			var order: Dictionary = item["order"]
-			item["label"].text = (
-				"%s → %s  ·  %s"
-				% [
-					sim.state["cities"][int(order["source"])]["name"],
-					sim.state["cities"][int(order["target"])]["name"],
-					(
-						"交战中"
-						if order["status"] == "battle"
-						else (
-							"%d 秒抵达"
-							% ceili(maxf(0, float(order["duration"]) - float(order["elapsed"])))
-						)
-					)
-				]
-			)
+			var status = "交战中" if order["status"] == "battle" else "%d 秒抵达" % ceili(maxf(0, float(order["duration"]) - float(order["elapsed"])))
+			if item.get("compact", false):
+				item["label"].text = status
+			else:
+				item["label"].text = "%s → %s  ·  %s" % [sim.state["cities"][int(order["source"])]["name"], sim.state["cities"][int(order["target"])]["name"], status]
 	for item in battle_bars:
 		var side: String = item["side"]
 		if active_battle["stage"] == "sea":
@@ -1978,3 +2069,134 @@ func building_card(
 	info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	info.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return value
+
+
+func apply_interface_theme() -> void:
+	var theme = Theme.new()
+	theme.default_font_size = 14
+	var surface = StyleBoxFlat.new()
+	surface.bg_color = Color("#1b2732")
+	surface.border_color = Color("#596069")
+	surface.set_border_width_all(1)
+	surface.set_content_margin_all(10)
+	var hover = surface.duplicate()
+	hover.bg_color = Color("#2c3a46")
+	for type in ["OptionButton", "LineEdit", "PopupMenu"]:
+		theme.set_stylebox("normal" if type != "PopupMenu" else "panel", type, surface)
+		theme.set_color("font_color", type, Color("#e7dfcd"))
+		theme.set_font_size("font_size", type, 14)
+	theme.set_stylebox("hover", "OptionButton", hover)
+	theme.set_stylebox("pressed", "OptionButton", hover)
+	var track = StyleBoxFlat.new()
+	track.bg_color = Color("#0b131c")
+	track.content_margin_left = 5
+	track.content_margin_right = 5
+	var grabber = StyleBoxFlat.new()
+	grabber.bg_color = Color("#8b7958")
+	grabber.set_corner_radius_all(2)
+	grabber.content_margin_top = 8
+	grabber.content_margin_bottom = 8
+	for type in ["VScrollBar", "HScrollBar"]:
+		theme.set_stylebox("scroll", type, track)
+		for state in ["grabber", "grabber_highlight", "grabber_pressed"]:
+			theme.set_stylebox(state, type, grabber)
+	theme.set_stylebox("panel", "TooltipPanel", surface)
+	theme.set_color("font_color", "TooltipLabel", Color("#eee2c5"))
+	root_ui.theme = theme
+
+
+func panel_tabs(parent: Node, items: Array, selected: String, callback: Callable) -> void:
+	var tabs = row(parent, 5)
+	for item in items:
+		var tab = button(tabs, item[1], callback.bind(item[0]), selected == item[0])
+		tab.custom_minimum_size.y = 40
+
+
+func set_panel_tab(tab: String, group: String) -> void:
+	match group:
+		"army": army_tab = tab
+		"construction": construction_tab = tab
+		"realm": realm_tab = tab
+	sidebar_scroll.scroll_vertical = 0
+	refresh_sidebar()
+
+
+func content_group(parent: Node, title: String, detail: String = "") -> VBoxContainer:
+	var group = column(parent, 7)
+	var heading = row(group, 8)
+	var heading_label = label(heading, title, 15, Color("#d8c395"))
+	heading_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if not detail.is_empty():
+		label(heading, detail, 12, Color("#a3b2c0"))
+	var divider = HSeparator.new()
+	divider.modulate = Color("#58677790")
+	group.add_child(divider)
+	var body = column(group, 8)
+	var space = Control.new()
+	space.custom_minimum_size.y = 5
+	group.add_child(space)
+	return body
+
+
+func note(parent: Node, text: String, warning: bool = false) -> void:
+	label(parent, text, 14, Color("#e1ad90") if warning else Color("#aab9c7"), true)
+
+
+func resource_cost(parent: Node, cost: Dictionary) -> void:
+	var line = row(parent, 6)
+	for item in [["gold", "金"], ["food", "粮"], ["wood", "木"], ["iron", "铁"]]:
+		var amount = int(cost.get(item[0], 0))
+		if amount <= 0:
+			continue
+		var enough = int(sim.state["resources"][item[0]]) >= amount
+		var value = label(line, "%s %s" % [format_resource_amount(amount), item[1]], 14, Color("#d8c395") if enough else Color("#ed9e89"))
+		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		value.tooltip_text = "国库现有 " + format_resource_amount(int(sim.state["resources"][item[0]]))
+
+
+func city_job_queue() -> void:
+	var jobs: Array = sim.state["cities"][city_id]["jobs"]
+	if jobs.is_empty():
+		return
+	var body = content_group(sidebar, "进行中", "%d 项" % jobs.size())
+	for job in jobs:
+		var name = {"clearing":"伐木开荒", "expansion":"辖区拓建"}.get(job["kind"], "施工")
+		if job["kind"] == "building":
+			name = Simulation.BUILDINGS[job["type"]]["name"]
+		elif job["kind"] == "unit":
+			name = Simulation.UNITS[job["type"]]["name"]
+		elif job["kind"] == "ship":
+			name = Simulation.SHIPS[job["type"]]["name"]
+		var line = row(body)
+		var title = label(line, name, 14)
+		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var remaining = label(line, "", 14, Color("#b7cdb6"))
+		job_labels.append({"label":remaining, "job":job, "name":name, "compact":true})
+
+
+func income_ledger(parent: Node, income: Dictionary) -> void:
+	for item in [["gold", "金币"], ["food", "粮草"], ["wood", "木材"], ["iron", "铁矿"]]:
+		var amount = int(income[item[0]])
+		stat_line(parent, item[1], "%+d / 日" % amount, Color("#b8cfae") if amount >= 0 else Color("#ed9e89"))
+
+
+func select_diplomacy_nation(index: int, selector: OptionButton) -> void:
+	diplomacy_nation = selector.get_item_metadata(index)
+	refresh_sidebar()
+
+
+func nation_selector(parent: Node, selected: String, callback: Callable) -> void:
+	var selector = OptionButton.new()
+	selector.custom_minimum_size.y = 44
+	selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	selector.fit_to_longest_item = false
+	parent.add_child(selector)
+	for faction in Simulation.WORLD["factions"]:
+		if faction["id"] == "player":
+			continue
+		selector.add_item(faction["name"])
+		var index = selector.item_count - 1
+		selector.set_item_metadata(index, faction["id"])
+		if faction["id"] == selected:
+			selector.select(index)
+	selector.item_selected.connect(callback.bind(selector))
