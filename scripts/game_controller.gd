@@ -758,6 +758,34 @@ func world_sidebar() -> void:
 		Color("#a9c4b3"),
 		true
 	)
+	section_title_row(sidebar, "王国目标", "完成后领取奖励")
+	var guide = button(sidebar, "新手指引 · 先建设，再扩张", show_tutorial, true)
+	guide.custom_minimum_size.y = 34
+	for objective in Simulation.OBJECTIVES:
+		var objective_row = row(sidebar, 6)
+		var objective_text = label(
+			objective_row,
+			"%s  ·  %s  ·  %s" % [objective["name"], sim.objective_status(objective), objective["detail"]],
+			12,
+			Color("#9fc7ae") if bool(sim.state["objectives"].get(objective["id"], false)) else Color("#d6d0b9"),
+			true
+		)
+		objective_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if bool(sim.state["objectives"].get(objective["id"], false)):
+			label(objective_row, "已领取", 11, Color("#7e9c8d"))
+		else:
+			var claim = button(objective_row, "领取", claim_objective.bind(objective["id"]), true)
+			claim.custom_minimum_size = Vector2(54, 28)
+	label(sidebar, "列国关系", 17)
+	for faction in Simulation.WORLD["factions"]:
+		if faction["id"] == "player":
+			continue
+		var relation_row = row(sidebar, 5)
+		var relation_name = label(relation_row, faction["name"], 12)
+		relation_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label(relation_row, "%d" % sim.diplomacy_score(faction["id"]), 12, Color("#b4c9ba"))
+		var envoy = button(relation_row, "使团", improve_diplomacy.bind(faction["id"]))
+		envoy.custom_minimum_size = Vector2(54, 28)
 	button(sidebar, "进入灰松王都", open_city.bind(int(Simulation.WORLD["start"])), true)
 	button(sidebar, "前往本国海港", open_city.bind(int(Simulation.WORLD["home_port"])))
 	if not sim.state["orders"].is_empty():
@@ -805,6 +833,27 @@ func toggle_market() -> void:
 	market_tariff = int(sim.state["trade"]["tariff"])
 	national_tax_rate = int(sim.state["tax"]["rate"])
 	footer_actions()
+	refresh_sidebar()
+
+
+func show_tutorial() -> void:
+	var dialog = AcceptDialog.new()
+	dialog.title = "王国经营指引"
+	dialog.dialog_text = "先在城池建设中完成伐木场、农田和矿场，形成稳定资源产出。\n\n军队每支部队都会消耗粮草。攻打外国前，先把军队调到边境城池，再分段行军。\n\n骑兵适合冲击弓兵和投石车，重矛兵擅长反制骑兵，投石车对城防有效。\n\n市场可补足短缺资源，使团可以改善与其他国家的关系。顶部王国目标会提供阶段性奖励。"
+	dialog.min_size = Vector2i(560, 300)
+	root_ui.add_child(dialog)
+	dialog.popup_centered()
+
+
+func claim_objective(objective_id: String) -> void:
+	var error = sim.claim_objective(objective_id)
+	message("目标奖励已领取。" if error.is_empty() else error)
+	refresh_sidebar()
+
+
+func improve_diplomacy(nation_id: String) -> void:
+	var error = sim.improve_diplomacy(nation_id)
+	message("使团已出发。" if error.is_empty() else error)
 	refresh_sidebar()
 
 

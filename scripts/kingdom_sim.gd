@@ -7,6 +7,12 @@ const LEGACY_SAVE_PATH = "user://archipelago_v7.json"
 const OLDER_SAVE_PATH = "user://archipelago_v3.json"
 const SAVE_SLOT_COUNT = 8
 const DAY_SECONDS = 60.0
+const OBJECTIVES = [
+	{"id": "settle", "name": "稳固根基", "detail": "建设 2 个生产建筑", "target": 2, "reward": 180},
+	{"id": "population", "name": "人口汇聚", "detail": "王国人口达到 6000", "target": 6000, "reward": 260},
+	{"id": "frontier", "name": "边境推进", "detail": "控制 5 座城池", "target": 5, "reward": 420},
+	{"id": "fleet", "name": "海上航线", "detail": "拥有 2 艘战船", "target": 2, "reward": 320}
+]
 const BUILDINGS = {
 	"hall":
 	{"name": "议政厅", "gold": 90, "wood": 55, "iron": 18, "seconds": 28.0, "role": "提高税收与建设上限"},
@@ -230,7 +236,9 @@ func generate_initial_state() -> Dictionary:
 		"logs": ["三大陆三十国。灰松诸城迎来新王。"],
 		"ai_day": 0,
 		"trade": initial_trade(),
-		"tax": {"rate": 20, "last_revenue": 0}
+		"tax": {"rate": 20, "last_revenue": 0},
+		"objectives": {"settle": false, "population": false, "frontier": false, "fleet": false},
+		"diplomacy": {}
 	}
 
 
@@ -365,9 +373,21 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		return defaults
 	if not parsed.get("cities", []) is Array or parsed["cities"].size() != WORLD["regions"].size():
 		return defaults
+	if not defaults.has("objectives"):
+		defaults["objectives"] = {"settle": false, "population": false, "frontier": false, "fleet": false}
+	if not defaults.has("diplomacy"):
+		defaults["diplomacy"] = {}
 	for key in defaults:
 		if not parsed.has(key):
 			parsed[key] = defaults[key]
+	if not parsed["objectives"] is Dictionary:
+		parsed["objectives"] = defaults["objectives"].duplicate(true)
+	else:
+		for objective in OBJECTIVES:
+			if not parsed["objectives"].has(objective["id"]):
+				parsed["objectives"][objective["id"]] = false
+	if not parsed["diplomacy"] is Dictionary:
+		parsed["diplomacy"] = defaults["diplomacy"].duplicate(true)
 	if not parsed["tax"] is Dictionary:
 		parsed["tax"] = defaults["tax"].duplicate(true)
 	else:
@@ -585,6 +605,73 @@ func delete_slot(slot: int) -> bool:
 func log_event(text: String) -> void:
 	state["logs"].push_front("第%d天  %s" % [int(state["day"]), text])
 	state["logs"] = state["logs"].slice(0, 30)
+
+
+func objective_progress(objective_id: String) -> int:
+	match objective_id:
+		"settle":
+			var count = 0
+			for city in state["cities"]:
+				if city["owner"] == "player":
+					for lot in city["lots"]:
+						if lot["type"] in ["farm", "lumber", "mine"]:
+							count += 1
+				return count
+		"population":
+			var population = 0
+			for city in state["cities"]:
+				if city["owner"] == "player":
+					population += int(city["population"])
+			return population
+		"frontier":
+			return state["cities"].filter(func(city): return city["owner"] == "player").size()
+		"fleet":
+			var ships = 0
+			for city in state["cities"]:
+				if city["owner"] == "player":
+					ships += int(city["fleet"].get("warship", 0))
+			return ships
+	return 0
+
+
+func objective_status(objective: Dictionary) -> String:
+	var progress = objective_progress(str(objective["id"]))
+	return "%d / %d" % [mini(progress, int(objective["target"])), int(objective["target"])]
+
+
+func claim_objective(objective_id: String) -> String:
+	for objective in OBJECTIVES:
+		if objective["id"] != objective_id:
+			continue
+		if bool(state["objectives"].get(objective_id, false)):
+			return "该目标已经领取。"
+		if objective_progress(objective_id) < int(objective["target"]):
+			return "目标尚未完成。"
+		state["objectives"][objective_id] = true
+		state["resources"]["gold"] += int(objective["reward"])
+		log_event("完成目标%s，获得%d金币。" % [objective["name"], int(objective["reward"])])
+		revision += 1
+		save()
+		return ""
+	return "目标不存在。"
+
+
+func diplomacy_score(nation_id: String) -> int:
+	return clampi(int(state["diplomacy"].get(nation_id, 0)), -100, 100)
+
+
+func improve_diplomacy(nation_id: String) -> String:
+	if nation_id.is_empty() or nation_id == "player":
+		return "无法选择该国家。"
+	var nation = state["trade"]["nations"].get(nation_id, {})
+	if nation.is_empty() or int(state["resources"]["gold"]) < 60:
+		return "需要 60 金币才能派出使团。"
+	state["resources"]["gold"] -= 60
+	state["diplomacy"][nation_id] = mini(100, diplomacy_score(nation_id) + 12)
+	log_event("已向%s派出使团，关系改善至%d。" % [owner_name(nation_id), diplomacy_score(nation_id)])
+	revision += 1
+	save()
+	return ""
 	revision += 1
 
 
@@ -1097,6 +1184,11 @@ func battle_tick(battle: Dictionary, delta: float) -> bool:
 		var attacking_power = power(order["units"])
 		for unit in order["units"]:
 			var contribution = power([unit])
+			for defender in city["units"]:
+				if unit["type"] == "cavalry" and defender["type"] in ["archer", "catapult"]:
+					attacking_power += contribution * .18
+				if unit["type"] == "raider" and defender["type"] == "cavalry":
+					attacking_power += contribution * .22
 			if unit["type"] == "catapult":
 				attacking_power += (
 					contribution * (.30 + .10 * building_level(int(battle["target"]), "walls"))
@@ -1213,8 +1305,29 @@ func advance_day() -> void:
 	state["tax"]["last_revenue"] = daily_tax
 	consume_field_rations()
 	advance_market()
+	if int(state["day"]) % 7 == 0:
+		trigger_weekly_event()
 	revision += 1
 	save()
+
+
+func trigger_weekly_event() -> void:
+	var event_id = int(state["day"]) / 7 % 4
+	match event_id:
+		0:
+			state["resources"]["gold"] += 90
+			log_event("商队经过王国，带来 90 金币的临时贸易收入。")
+		1:
+			state["resources"]["food"] += 120
+			log_event("丰收季到来，农田额外收获 120 粮食。")
+		2:
+			for city in state["cities"]:
+				if city["owner"] == "player":
+					city["loyalty"] = mini(100, int(city["loyalty"]) + 3)
+			log_event("王国节庆提升了各城民心。")
+		3:
+			state["resources"]["wood"] = maxi(0, int(state["resources"]["wood"]) - 45)
+			log_event("边境风暴损坏了木制设施，损失 45 木材。")
 
 
 func consume_order_rations(order: Dictionary, amount: int) -> bool:
