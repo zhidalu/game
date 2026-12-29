@@ -786,6 +786,9 @@ func world_sidebar() -> void:
 		label(relation_row, "%d" % sim.diplomacy_score(faction["id"]), 12, Color("#b4c9ba"))
 		var envoy = button(relation_row, "使团", improve_diplomacy.bind(faction["id"]))
 		envoy.custom_minimum_size = Vector2(54, 28)
+		var pact = button(relation_row, "商约" if faction["id"] not in sim.state["trade_routes"] else "已签", establish_trade_pact.bind(faction["id"]))
+		pact.custom_minimum_size = Vector2(54, 28)
+		pact.disabled = faction["id"] in sim.state["trade_routes"]
 	button(sidebar, "进入灰松王都", open_city.bind(int(Simulation.WORLD["start"])), true)
 	button(sidebar, "前往本国海港", open_city.bind(int(Simulation.WORLD["home_port"])))
 	if not sim.state["orders"].is_empty():
@@ -854,6 +857,12 @@ func claim_objective(objective_id: String) -> void:
 func improve_diplomacy(nation_id: String) -> void:
 	var error = sim.improve_diplomacy(nation_id)
 	message("使团已出发。" if error.is_empty() else error)
+	refresh_sidebar()
+
+
+func establish_trade_pact(nation_id: String) -> void:
+	var error = sim.establish_trade_pact(nation_id)
+	message("商约已签订，商路开始产生每日收入。" if error.is_empty() else error)
 	refresh_sidebar()
 
 

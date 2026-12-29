@@ -240,7 +240,8 @@ func generate_initial_state() -> Dictionary:
 		"trade": initial_trade(),
 		"tax": {"rate": 20, "last_revenue": 0},
 		"objectives": {"settle": false, "population": false, "frontier": false, "fleet": false},
-		"diplomacy": {}
+		"diplomacy": {},
+		"trade_routes": []
 	}
 
 
@@ -353,6 +354,11 @@ func advance_market() -> void:
 	var merchant_volume = maxi(0, 100 - int(rate * 0.8))
 	trade["last_revenue"] = int(merchant_volume * rate / 100)
 	state["resources"]["gold"] += int(trade["last_revenue"])
+	for nation_id in state.get("trade_routes", []):
+		if nation_id in trade["nations"] and state["cities"].any(func(city): return city["owner"] == nation_id):
+			var route_income = 12 + diplomacy_score(nation_id) / 10
+			state["resources"]["gold"] += int(route_income)
+			trade["last_revenue"] += int(route_income)
 
 
 func load_state() -> Dictionary:
@@ -380,6 +386,8 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		defaults["objectives"] = {"settle": false, "population": false, "frontier": false, "fleet": false}
 	if not defaults.has("diplomacy"):
 		defaults["diplomacy"] = {}
+	if not defaults.has("trade_routes"):
+		defaults["trade_routes"] = []
 	for key in defaults:
 		if not parsed.has(key):
 			parsed[key] = defaults[key]
@@ -391,6 +399,8 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 				parsed["objectives"][objective["id"]] = false
 	if not parsed["diplomacy"] is Dictionary:
 		parsed["diplomacy"] = defaults["diplomacy"].duplicate(true)
+	if not parsed["trade_routes"] is Array:
+		parsed["trade_routes"] = []
 	for city in parsed["cities"]:
 		if not city.has("specialization"):
 			city["specialization"] = city_specialization(city)
@@ -679,6 +689,23 @@ func improve_diplomacy(nation_id: String) -> String:
 	save()
 	return ""
 	revision += 1
+
+
+func establish_trade_pact(nation_id: String) -> String:
+	if nation_id.is_empty() or nation_id == "player":
+		return "无法选择该国家。"
+	if nation_id in state["trade_routes"]:
+		return "已经与该国建立商路。"
+	if diplomacy_score(nation_id) < 20:
+		return "关系达到 20 后才能签订商约。"
+	if int(state["resources"]["gold"]) < 140:
+		return "签订商约需要 140 金币。"
+	state["resources"]["gold"] -= 140
+	state["trade_routes"].append(nation_id)
+	log_event("已与%s签订商约，商路开始运行。" % owner_name(nation_id))
+	revision += 1
+	save()
+	return ""
 
 
 func owner_name(owner: String) -> String:
