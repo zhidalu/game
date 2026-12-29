@@ -650,7 +650,7 @@ func refresh_sidebar() -> void:
 	var city: Dictionary = sim.state["cities"][city_id]
 	label(sidebar, "领地  /  " + sim.owner_name(city["owner"]), 12, Color("#c0a779"))
 	label(sidebar, city["name"], 25, Color("#eee2c6"))
-	label(sidebar, "%s · %s%s" % [city["terrain"], city.get("prosperity", "城镇"), " · 通航" if city["coastal"] or city.get("river_access", false) else ""], 11, Color("#abb2a0"))
+	label(sidebar, "%s · %s · %s%s" % [city["terrain"], city.get("prosperity", "城镇"), city.get("specialization", "农业重镇"), " · 通航" if city["coastal"] or city.get("river_access", false) else ""], 11, Color("#abb2a0"))
 	var tabs = row(sidebar, 5)
 	for item in [["overview", "总览"], ["construction", "建设"], ["army", "驻军"], ["navy", "海军"]]:
 		var value = button(tabs, item[1], set_tab.bind(item[0]), city_tab == item[0])
@@ -818,7 +818,7 @@ func world_sidebar() -> void:
 		label(line, "●", 13, Color(faction["color"]))
 		var name = label(line, faction["name"], 13)
 		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		label(line, "%d 城" % count, 12, Color("#9fb7ae"))
+		label(line, "%d 城 · %s" % [count, sim.nation_trait(faction["id"])], 11, Color("#9fb7ae"))
 	update_dynamic()
 
 

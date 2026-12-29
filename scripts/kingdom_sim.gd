@@ -13,6 +13,7 @@ const OBJECTIVES = [
 	{"id": "frontier", "name": "边境推进", "detail": "控制 5 座城池", "target": 5, "reward": 420},
 	{"id": "fleet", "name": "海上航线", "detail": "拥有 2 艘战船", "target": 2, "reward": 320}
 ]
+const NATION_TRAITS = ["农耕传统", "林业传统", "矿业传统", "海商传统", "军团传统"]
 const BUILDINGS = {
 	"hall":
 	{"name": "议政厅", "gold": 90, "wood": 55, "iron": 18, "seconds": 28.0, "role": "提高税收与建设上限"},
@@ -213,6 +214,7 @@ func generate_initial_state() -> Dictionary:
 			city["lots"][7] = {"type": "mine", "level": 1}
 		city["population"] = mini(1600, int(city["population"]))
 		city["loyalty"] = 90
+		city["specialization"] = city_specialization(city)
 		if source["owner"] == "player":
 			city["units"] = [
 				{"type": "militia", "level": 1, "count": 4},
@@ -275,6 +277,7 @@ func market_quote(nation_id: String, resource: String, buying: bool, amount: int
 	var stock = int(nation["stock"][resource])
 	var scarcity = clampf(1.35 - float(stock) / 1000.0, .65, 1.5)
 	var unit_price = float(state["trade"]["prices"][resource]) * scarcity
+	unit_price *= 1.0 - float(diplomacy_score(nation_id)) / 1000.0
 	var base = maxi(1, ceili(unit_price * amount * (1.0 if buying else .8)))
 	var rate = int(state["trade"]["tariff"]) if buying else int(nation["tariff"])
 	var duty = ceili(base * float(rate) / 100.0)
@@ -388,6 +391,9 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 				parsed["objectives"][objective["id"]] = false
 	if not parsed["diplomacy"] is Dictionary:
 		parsed["diplomacy"] = defaults["diplomacy"].duplicate(true)
+	for city in parsed["cities"]:
+		if not city.has("specialization"):
+			city["specialization"] = city_specialization(city)
 	if not parsed["tax"] is Dictionary:
 		parsed["tax"] = defaults["tax"].duplicate(true)
 	else:
@@ -801,6 +807,18 @@ func city_income(city_id: int) -> Dictionary:
 			"village":
 				result["gold"] += 8 * level
 				result["food"] += 10 * level
+	var specialization = str(city.get("specialization", city_specialization(city)))
+	match specialization:
+		"农业重镇":
+			result["food"] += 6
+		"林业重镇":
+			result["wood"] += 6
+		"矿业重镇":
+			result["iron"] += 5
+		"海贸港城":
+			result["gold"] += 10
+		"边境要塞":
+			result["gold"] += 4
 	result["gold"] = int(result["gold"] * float(city["bonus"][0]))
 	result["food"] = int(result["food"] * float(city["bonus"][1])) - unit_count(city["units"])
 	result["iron"] = int(result["iron"] * float(city["bonus"][2]))
@@ -1524,6 +1542,7 @@ func diversify_city(city: Dictionary, index: int) -> void:
 	var tier = 2 if capital else (1 if int(city["population"]) > 1200 else 0)
 	city["city_profile_v7"] = true
 	city["prosperity"] = ["荒凉边城", "发展城镇", "繁华王都"][tier]
+	city["specialization"] = city_specialization(city)
 	var types: Array = ["hall", "housing", "farm", "barracks"]
 	if tier >= 1:
 		types.append_array(["market", "housing", "village"])
@@ -1556,6 +1575,26 @@ func diversify_city(city: Dictionary, index: int) -> void:
 		[[1, 0], [-17, -8], [-30, -10]]
 	]
 	city["population"] = [450, 1000, 2200][tier] + rng.randi_range(0, 250)
+
+
+func city_specialization(city: Dictionary) -> String:
+	if bool(city.get("coastal", false)) or bool(city.get("river_access", false)):
+		return "海贸港城"
+	match str(city.get("terrain", "平原")):
+		"森林":
+			return "林业重镇"
+		"丘陵", "山地":
+			return "矿业重镇"
+		"沙漠":
+			return "边境要塞"
+	return "农业重镇"
+
+
+func nation_trait(nation_id: String) -> String:
+	var index = 0
+	if nation_id != "player":
+		index = int(str(nation_id).replace("faction_", ""))
+	return NATION_TRAITS[index % NATION_TRAITS.size()]
 
 
 func legacy_layout(source: Dictionary) -> Dictionary:
