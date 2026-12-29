@@ -1416,6 +1416,14 @@ func army_sidebar() -> void:
 	var summary = row(sidebar, 8)
 	information_card(summary, "驻军小队", "%d 支" % sim.unit_count(city["units"]), "每支征召消耗 10 人")
 	information_card(summary, "当前军力", "%d" % int(sim.power(city["units"])), "兵种与等级影响军力", Color("#b7cbb5"))
+	section_title_row(sidebar, "城池将领", "随军出征获得 8% 基础战力")
+	if city.get("general", {}).is_empty():
+		var general_button = button(sidebar, "招募将领 · 180 金币", recruit_general, true)
+		general_button.disabled = int(sim.state["resources"]["gold"]) < 180
+	else:
+		var general = city["general"]
+		label(sidebar, "%s · %s" % [general["name"], general["trait"]], 15, Color("#ecd9a8"))
+		label(sidebar, general["bonus"], 12, Color("#a9beb2"), true)
 	section_title_row(sidebar, "驻军编制", "%d 类兵种" % city["units"].size())
 	for i in range(city["units"].size()):
 		var unit: Dictionary = city["units"][i]
@@ -1451,6 +1459,12 @@ func recruit(type: String) -> void:
 	var error = sim.recruit(city_id, type)
 	refresh_sidebar()
 	message("训练队列已更新。" if error.is_empty() else error)
+
+
+func recruit_general() -> void:
+	var error = sim.recruit_general(city_id)
+	refresh_sidebar()
+	message("将领已加入驻军。" if error.is_empty() else error)
 
 
 func merge_unit(index: int) -> void:

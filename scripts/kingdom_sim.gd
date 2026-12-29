@@ -20,6 +20,11 @@ const POLICIES = {
 	"trade": {"name": "商贸令", "detail": "商路和关税收入提高，居民税收略降"},
 	"relief": {"name": "赈济令", "detail": "人口与民心恢复更快，财政收入下降"}
 }
+const GENERAL_TEMPLATES = [
+	{"name": "艾文·石盾", "trait": "坚守", "bonus": "防守时减少损失"},
+	{"name": "塞拉·长弓", "trait": "远射", "bonus": "弓箭手伤害提高"},
+	{"name": "德里克·疾风", "trait": "突袭", "bonus": "骑兵冲锋更强"}
+]
 const BUILDINGS = {
 	"hall":
 	{"name": "议政厅", "gold": 90, "wood": 55, "iron": 18, "seconds": 28.0, "role": "提高税收与建设上限"},
@@ -221,6 +226,7 @@ func generate_initial_state() -> Dictionary:
 		city["population"] = mini(1600, int(city["population"]))
 		city["loyalty"] = 90
 		city["specialization"] = city_specialization(city)
+		city["general"] = {}
 		if source["owner"] == "player":
 			city["units"] = [
 				{"type": "militia", "level": 1, "count": 4},
@@ -415,6 +421,8 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 	for city in parsed["cities"]:
 		if not city.has("specialization"):
 			city["specialization"] = city_specialization(city)
+		if not city.has("general"):
+			city["general"] = {}
 	if not parsed["tax"] is Dictionary:
 		parsed["tax"] = defaults["tax"].duplicate(true)
 	else:
@@ -731,6 +739,23 @@ func set_policy(policy_id: String) -> String:
 	return ""
 
 
+func recruit_general(city_id: int) -> String:
+	if not owned(city_id):
+		return "只能在本国城池招募将领。"
+	var city: Dictionary = state["cities"][city_id]
+	if not city.get("general", {}).is_empty():
+		return "这座城已经有一名将领。"
+	if int(state["resources"]["gold"]) < 180:
+		return "招募将领需要 180 金币。"
+	var template = GENERAL_TEMPLATES[(city_id + int(state["day"])) % GENERAL_TEMPLATES.size()]
+	state["resources"]["gold"] -= 180
+	city["general"] = template.duplicate(true)
+	log_event("%s招募了将领%s。" % [city["name"], template["name"]])
+	revision += 1
+	save()
+	return ""
+
+
 func owner_name(owner: String) -> String:
 	for faction in WORLD["factions"]:
 		if faction["id"] == owner:
@@ -1038,6 +1063,7 @@ func dispatch(source: int, target: int, allocations: Array) -> String:
 			army.append(unit)
 	if army.is_empty():
 		return "请选择出征部队。"
+	var general = city.get("general", {}).duplicate(true)
 	var fleet = {"transport": 0, "warship": 0}
 	if plan["sea"]:
 		fleet = city["fleet"].duplicate(true)
@@ -1055,6 +1081,7 @@ func dispatch(source: int, target: int, allocations: Array) -> String:
 	for i in range(allocations.size()):
 		city["units"][i]["count"] -= int(allocations[i])
 	city["units"] = city["units"].filter(func(u): return int(u["count"]) > 0)
+	city["general"] = {}
 	if plan["sea"]:
 		city["fleet"] = {"transport": 0, "warship": 0}
 	state["orders"].append(
@@ -1063,6 +1090,7 @@ func dispatch(source: int, target: int, allocations: Array) -> String:
 			"source": source,
 			"target": target,
 			"units": army,
+			"general": general,
 			"fleet": fleet,
 			"fleet_port": plan["fleet_port"],
 			"points": plan["points"],
@@ -1183,6 +1211,7 @@ func arrive(order: Dictionary) -> void:
 		for unit in order["units"]:
 			add_unit(city["units"], unit["type"], int(unit["level"]), int(unit["count"]))
 		dock_fleet(order, target)
+		city["general"] = order.get("general", {}).duplicate(true)
 		settle_order_rations(order)
 		order["status"] = "done"
 		log_event("援军已抵达%s。" % city["name"])
@@ -1270,6 +1299,13 @@ func battle_tick(battle: Dictionary, delta: float) -> bool:
 			attacking_power *= .7
 		if str(state.get("policy", "development")) == "military":
 			attacking_power *= 1.12
+		var general: Dictionary = order.get("general", {})
+		if not general.is_empty():
+			attacking_power *= 1.08
+			if general.get("trait", "") == "远射" and order["units"].any(func(unit): return unit["type"] == "archer"):
+				attacking_power *= 1.08
+			if general.get("trait", "") == "突袭" and battle["tactic"] == "flank":
+				attacking_power *= 1.12
 		battle["enemy_hp"] -= attacking_power * offense * .8
 		battle["player_hp"] -= power(city["units"]) * defense * .7
 		if float(battle["enemy_hp"]) <= 0 or float(battle["player_hp"]) <= 0:
@@ -1310,6 +1346,7 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 		city["loyalty"] = 62
 		city["jobs"] = []
 		city["units"] = order["units"].duplicate(true)
+		city["general"] = order.get("general", {}).duplicate(true)
 		if (
 			float(battle["player_hp"]) < float(battle["player_max"]) * .45
 			and not city["units"].is_empty()
