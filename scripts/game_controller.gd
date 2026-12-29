@@ -251,6 +251,7 @@ func make_interface() -> void:
 	var save_button = button(time_box, "存档管理", save_game)
 	save_button.custom_minimum_size = Vector2(92, 28)
 	heading_panel = panel(root_ui, Rect2(24, 94, 520, 68), Color("#132326cc"))
+	heading_panel.visible = false
 	var heading = heading_panel
 	var heading_row = row(heading)
 	var heading_text = column(heading_row, 0)

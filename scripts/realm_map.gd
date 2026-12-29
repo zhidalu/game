@@ -96,7 +96,8 @@ func _draw() -> void:
 		return
 	var f := _factor()
 	var o := _origin()
-	if zoom > 1.35 and zoom < 3.2:
+	# 国家名称始终保留，缩小时使用较小字号，放大后逐渐增强可读性。
+	if zoom >= 1.0:
 		for faction in DATA["factions"]:
 			var center := Vector2.ZERO
 			var count := 0
@@ -108,8 +109,8 @@ func _draw() -> void:
 				_text(
 					o + center / float(count) * f + Vector2(0, -50),
 					faction["name"],
-					20,
-					Color("#f2e5c3b8")
+					13 if zoom < 1.35 else (16 if zoom < 2.2 else 20),
+					Color("#f2e5c3d8")
 				)
 	var places := [
 		[Vector2(640, 1250), "艾 瑟 兰"],
