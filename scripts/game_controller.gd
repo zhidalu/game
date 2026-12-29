@@ -76,6 +76,8 @@ var delete_slot_dialog: ConfirmationDialog
 var demolish_dialog: ConfirmationDialog
 var pending_delete_slot := 0
 var pending_demolish_lot := -1
+var event_window: Window
+var event_event_id := ""
 var battle_result_overlay: Control
 var battle_result_order_id := -1
 var header_panel: PanelContainer
@@ -1981,10 +1983,55 @@ func update_dynamic() -> void:
 		item["number"].text = "%d / %d" % [int(item["bar"].value), int(item["bar"].max_value)]
 
 
+func show_next_event() -> void:
+	if event_window != null and event_window.visible:
+		return
+	var queue: Array = sim.state.get("event_queue", [])
+	if queue.is_empty():
+		return
+	var event: Dictionary = queue[0]
+	event_event_id = str(event["id"])
+	event_window = Window.new()
+	event_window.title = str(event["title"])
+	event_window.size = Vector2i(600, 360)
+	event_window.min_size = Vector2i(520, 300)
+	event_window.theme = root_ui.theme
+	event_window.close_requested.connect(func(): resolve_event_choice(event_event_id, str(event["choices"][1]["id"])))
+	root_ui.add_child(event_window)
+	var margin = MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 26)
+	margin.add_theme_constant_override("margin_right", 26)
+	margin.add_theme_constant_override("margin_top", 22)
+	margin.add_theme_constant_override("margin_bottom", 22)
+	event_window.add_child(margin)
+	var body = column(margin, 14)
+	label(body, str(event["title"]), 26, Color("#efdfb9"))
+	note(body, str(event["detail"]))
+	var choices = column(body, 8)
+	for choice in event["choices"]:
+		var action = button(choices, str(choice["name"]), resolve_event_choice.bind(event_event_id, str(choice["id"])), true)
+		action.tooltip_text = str(choice["detail"])
+		label(choices, str(choice["detail"]), 12, Color("#aab9c7"), true)
+	event_window.popup_centered()
+
+
+func resolve_event_choice(event_id: String, choice_id: String) -> void:
+	var error = sim.resolve_event(event_id, choice_id)
+	if not error.is_empty():
+		message(error)
+		return
+	if event_window != null:
+		event_window.hide()
+	message("事件处理完成。")
+	refresh_sidebar()
+
+
 func _process(delta: float) -> void:
 	if sim == null:
 		return
 	sim.tick(delta)
+	show_next_event()
 	for battle in sim.state["battles"]:
 		if not battle["over"] and not battle.get("announced", false):
 			battle["announced"] = true

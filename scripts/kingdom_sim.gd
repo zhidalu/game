@@ -199,8 +199,11 @@ func initial_state() -> Dictionary:
 					"objectives": {"settle": false, "population": false, "frontier": false, "fleet": false},
 					"diplomacy": {},
 					"trade_routes": [],
-					"policy": "development"
+					"policy": "development",
+					"event_queue": []
 				}, false)
+				if not saved_state.has("event_queue"):
+					saved_state["event_queue"] = []
 				for city in saved_state["cities"]:
 					if not city.has("city_profile_v7"):
 						diversify_city(city, saved_state["cities"].find(city))
@@ -268,7 +271,8 @@ func generate_initial_state() -> Dictionary:
 		"objectives": {"settle": false, "population": false, "frontier": false, "fleet": false},
 		"diplomacy": {},
 		"trade_routes": [],
-		"policy": "development"
+		"policy": "development",
+		"event_queue": []
 	}
 
 
@@ -417,6 +421,8 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		defaults["trade_routes"] = []
 	if not defaults.has("policy"):
 		defaults["policy"] = "development"
+	if not defaults.has("event_queue"):
+		defaults["event_queue"] = []
 	for key in defaults:
 		if not parsed.has(key):
 			parsed[key] = defaults[key]
@@ -432,6 +438,8 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		parsed["trade_routes"] = []
 	if str(parsed.get("policy", "development")) not in POLICIES:
 		parsed["policy"] = "development"
+	if not parsed.get("event_queue", []) is Array:
+		parsed["event_queue"] = []
 	for city in parsed["cities"]:
 		if not city.has("specialization"):
 			city["specialization"] = city_specialization(city)
@@ -1440,11 +1448,16 @@ func advance_day() -> void:
 				city["loyalty"] = mini(100, int(city["loyalty"]) + 1)
 			if tax_rate > 25:
 				city["loyalty"] = maxi(0, int(city["loyalty"]) - ceili(float(tax_rate - 25) / 5.0))
-		elif int(state["day"]) % 4 == 0 and unit_count(city["units"]) < 7:
-			var available = ["militia", "shield", "archer"]
-			if building_level(i, "barracks") >= 2:
-				available.append_array(["raider", "cavalry", "catapult"])
-			add_unit(city["units"], available[(i + int(state["day"]) / 4) % available.size()], 1)
+		else:
+			var target_strength = 12 if city["type"] == "capital" else 8
+			if building_level(i, "barracks") < (2 if city["type"] == "capital" else 1):
+				for lot in city["lots"]:
+					if lot.get("type", "") == "barracks": lot["level"] = 2 if city["type"] == "capital" else 1
+			if int(state["day"]) % 2 == 0 and unit_count(city["units"]) < target_strength:
+				var available = ["militia", "shield", "archer"]
+				if building_level(i, "barracks") >= 2:
+					available.append_array(["raider", "cavalry", "catapult"])
+				add_unit(city["units"], available[(i + int(state["day"]) / 2) % available.size()], 1)
 	for resource in ["gold", "wood", "iron"]:
 		state["resources"][resource] = maxi(
 			0, int(state["resources"][resource]) + int(daily_income[resource])
@@ -1475,22 +1488,110 @@ func advance_day() -> void:
 
 
 func trigger_weekly_event() -> void:
-	var event_id = int(state["day"]) / 7 % 4
-	match event_id:
-		0:
-			state["resources"]["gold"] += 90
-			log_event("商队经过王国，带来 90 金币的临时贸易收入。")
-		1:
-			state["resources"]["food"] += 120
-			log_event("丰收季到来，农田额外收获 120 粮食。")
-		2:
+	var event_id = int(state["day"]) / 7
+	var cycle = event_id % 4
+	if cycle == 0:
+		queue_event({"id": "harvest_%d" % event_id, "type": "harvest", "title": "丰收季", "detail": "气候稳定，农田迎来丰收。", "choices": [{"id": "store", "name": "储粮入库", "detail": "获得 160 粮草。"}, {"id": "festival", "name": "举办庆典", "detail": "获得 70 粮草，各城民心提升。"}]})
+	elif cycle == 1:
+		queue_event({"id": "drought_%d" % event_id, "type": "disaster", "title": "旱灾来袭", "detail": "南部农田缺水，粮食产出受到影响。", "choices": [{"id": "relief", "name": "开仓赈济", "detail": "消耗 90 粮草，保住民心。"}, {"id": "ration", "name": "严格配给", "detail": "节省粮草，但各城民心下降。"}]})
+	elif cycle == 2:
+		queue_event({"id": "storm_%d" % event_id, "type": "disaster", "title": "边境风暴", "detail": "暴风雨损坏了木制设施和道路。", "choices": [{"id": "repair", "name": "立即修复", "detail": "消耗 60 木材，恢复生产。"}, {"id": "wait", "name": "暂缓修复", "detail": "保留木材，但民心下降。"}]})
+	else:
+		queue_event({"id": "caravan_%d" % event_id, "type": "trade", "title": "商队来访", "detail": "远方商队希望在王国停留。", "choices": [{"id": "welcome", "name": "欢迎入境", "detail": "获得 110 金币。"}, {"id": "tax", "name": "提高关税", "detail": "获得 70 金币和 40 木材。"}]})
+	ai_war_tick()
+
+
+func queue_event(event: Dictionary) -> void:
+	if not state.get("event_queue", []).any(func(item): return item.get("id", "") == event.get("id", "")):
+		state["event_queue"].append(event)
+		log_event("发生事件：%s。" % event["title"])
+
+
+func resolve_event(event_id: String, choice_id: String) -> String:
+	var queue: Array = state.get("event_queue", [])
+	var event: Dictionary = {}
+	for item in queue:
+		if str(item.get("id", "")) == event_id:
+			event = item
+			break
+	if event.is_empty():
+		return "事件已经结束。"
+	var type = str(event.get("type", ""))
+	match type + ":" + choice_id:
+		"harvest:store": state["resources"]["food"] += 160
+		"harvest:festival":
+			state["resources"]["food"] += 70
 			for city in state["cities"]:
-				if city["owner"] == "player":
-					city["loyalty"] = mini(100, int(city["loyalty"]) + 3)
-			log_event("王国节庆提升了各城民心。")
-		3:
-			state["resources"]["wood"] = maxi(0, int(state["resources"]["wood"]) - 45)
-			log_event("边境风暴损坏了木制设施，损失 45 木材。")
+				if city["owner"] == "player": city["loyalty"] = mini(100, int(city["loyalty"]) + 3)
+		"disaster:relief":
+			if int(state["resources"]["food"]) < 90: return "粮草不足，无法赈济。"
+			state["resources"]["food"] -= 90
+		"disaster:ration":
+			for city in state["cities"]:
+				if city["owner"] == "player": city["loyalty"] = maxi(0, int(city["loyalty"]) - 4)
+		"disaster:repair":
+			if int(state["resources"]["wood"]) < 60: return "木材不足，无法修复。"
+			state["resources"]["wood"] -= 60
+		"disaster:wait":
+			for city in state["cities"]:
+				if city["owner"] == "player": city["loyalty"] = maxi(0, int(city["loyalty"]) - 2)
+		"trade:welcome": state["resources"]["gold"] += 110
+		"trade:tax":
+			state["resources"]["gold"] += 70
+			state["resources"]["wood"] += 40
+		"invasion:mobilize":
+			if int(state["resources"]["gold"]) < 120: return "金币不足，无法紧急动员。"
+			state["resources"]["gold"] -= 120
+			var frontier = int(WORLD["start"])
+			for index in range(state["cities"].size()):
+				if state["cities"][index]["owner"] == "player":
+					frontier = index
+					break
+			add_unit(state["cities"][frontier]["units"], "militia", 1, 3)
+			state["cities"][frontier]["loyalty"] = mini(100, int(state["cities"][frontier]["loyalty"]) + 4)
+		"invasion:watch":
+			for city in state["cities"]:
+				if city["owner"] == "player": city["loyalty"] = maxi(0, int(city["loyalty"]) - 3)
+		_:
+			return "无效的事件选择。"
+	queue.erase(event)
+	log_event("已处理事件%s。" % event["title"])
+	state["event_queue"] = queue
+	return ""
+
+
+func ai_war_tick() -> void:
+	var candidates: Array = []
+	var invasion_city = -1
+	for source in route_graph:
+		for edge in route_graph[source]:
+			var target = int(edge["to"])
+			if str(state["cities"][int(source)]["owner"]) != "player" or str(state["cities"][target]["owner"]) == "player":
+				continue
+			invasion_city = int(source)
+			break
+		if invasion_city >= 0: break
+	if invasion_city >= 0:
+		queue_event({"id": "invasion_%d" % int(state["day"]), "type": "invasion", "title": "敌国边境集结", "detail": "%s在%s附近集结军队，边境可能遭到入侵。" % [owner_name(state["cities"][invasion_city]["owner"]), state["cities"][invasion_city]["name"]], "choices": [{"id": "mobilize", "name": "紧急动员", "detail": "消耗 120 金币，边境驻军获得援军。"}, {"id": "watch", "name": "继续观望", "detail": "节省国库，但边境城民心下降。"}]})
+	for source in route_graph:
+		for edge in route_graph[source]:
+			var target = int(edge["to"])
+			var attacker = str(state["cities"][int(source)]["owner"])
+			var defender = str(state["cities"][target]["owner"])
+			if attacker == defender or attacker == "player" or defender == "player": continue
+			if int(source) < target: candidates.append([int(source), target])
+	if candidates.is_empty(): return
+	var pair = candidates[int(state["day"]) % candidates.size()]
+	var attacker_city: Dictionary = state["cities"][pair[0]]
+	var defender_city: Dictionary = state["cities"][pair[1]]
+	var attack_power = power(attacker_city["units"]) * (1.0 + building_level(pair[0], "barracks") * .12)
+	var defense_power = power(defender_city["units"]) * (1.0 + building_level(pair[1], "walls") * .15)
+	if attack_power > defense_power * 1.25:
+		var previous = defender_city["owner"]
+		defender_city["owner"] = attacker_city["owner"]
+		log_event("%s征服了%s，%s的版图扩大。" % [owner_name(attacker_city["owner"]), defender_city["name"], owner_name(attacker_city["owner"])])
+	else:
+		log_event("%s与%s在边境交战，守军暂时守住了城池。" % [owner_name(attacker_city["owner"]), defender_city["name"]])
 
 
 func consume_order_rations(order: Dictionary, amount: int) -> bool:
