@@ -145,16 +145,6 @@ func _draw() -> void:
 			draw_line(p + Vector2(0, -3), p + Vector2(0, 3), Color("#fff0bd"), 2, true)
 		if zoom > 1.75 or i == selected_region or i == hovered_region:
 			_text(p + Vector2(0, 18), region["name"], 13 if capital else 12, Color("#fff0d0"))
-	draw_rect(Rect2(0, 0, size.x, 38), Color("#14252add"))
-	draw_string(
-		font,
-		Vector2(16, 25),
-		"万国海图   /   %s" % ("政治疆域" if political else "自然地理"),
-		HORIZONTAL_ALIGNMENT_LEFT,
-		-1,
-		14,
-		Color("#e6d5b0")
-	)
 	draw_string(
 		font,
 		Vector2(size.x - 320, 25),

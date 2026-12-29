@@ -67,6 +67,7 @@ var map_frame: PanelContainer
 var sidebar_panel: PanelContainer
 var footer_panel: PanelContainer
 var sidebar_toggle: Button
+var header_manage_button: Button
 var sidebar_visible := false
 var compact_layout := false
 var previous_compact_layout := false
@@ -188,7 +189,6 @@ func make_interface() -> void:
 	var identity = header_identity
 	identity.custom_minimum_size.x = 196
 	label(identity, "边境王冠", 20, Color("#ead8ad"))
-	label(identity, "三大陆  ·  三十国", 10, Color("#a49d88"))
 	for item in [["gold", "国库"], ["food", "粮仓"], ["wood", "木材"], ["iron", "铁矿"]]:
 		var metric_wrap = PanelContainer.new()
 		metric_wrap.custom_minimum_size = Vector2(94, 42)
@@ -236,7 +236,7 @@ func make_interface() -> void:
 	viewport_container = SubViewportContainer.new()
 	viewport_container.position = Vector2.ZERO
 	viewport_container.size = Vector2(1440, 640)
-	viewport_container.stretch = true
+	viewport_container.stretch = false
 	viewport_container.z_index = 1
 	root_ui.add_child(viewport_container)
 	viewport = SubViewport.new()
@@ -311,11 +311,9 @@ func layout_interface() -> void:
 	sidebar_panel.position = Vector2(width - panel_width - side_margin, content_top + 8.0)
 	sidebar_panel.size = Vector2(panel_width, content_height)
 	sidebar_panel.visible = sidebar_visible
-	sidebar_toggle.position = Vector2(width - side_margin - 134.0, 80.0)
-	sidebar_toggle.size = Vector2(134.0, 36.0)
-	sidebar_toggle.text = "收起管理" if sidebar_panel.visible else "管理"
-	sidebar_toggle.visible = mode != "battle" and compact_layout
+	sidebar_toggle.visible = false
 	heading_panel.z_index = 10
+	heading_panel.size.y = 54.0 if mode == "world" else 68.0
 	header_identity.custom_minimum_size.x = 140.0 if compact_layout else 196.0
 	for metric in header_metric_columns:
 		metric.visible = true
@@ -334,6 +332,8 @@ func on_root_resized() -> void:
 func toggle_sidebar() -> void:
 	sidebar_visible = not sidebar_visible
 	layout_interface()
+	if is_instance_valid(header_manage_button):
+		header_manage_button.text = "收起" if sidebar_visible else "管理"
 
 
 func update_header() -> void:
@@ -497,6 +497,8 @@ func footer_actions() -> void:
 	if mode != "battle":
 		action_button = button(header_actions, "市场" if not market_open else "关闭市场", toggle_market, market_open)
 		action_button.custom_minimum_size = Vector2(70, 30)
+		header_manage_button = button(header_actions, "收起" if sidebar_visible else "管理", toggle_sidebar, sidebar_visible)
+		header_manage_button.custom_minimum_size = Vector2(70, 30)
 	status_label.text = "" if status_label.text.is_empty() else status_label.text
 
 
