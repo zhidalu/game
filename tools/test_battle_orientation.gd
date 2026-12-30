@@ -25,6 +25,23 @@ func run_checks() -> void:
 	defender.position = player.position
 	scene.face_unit_toward(player, defender)
 	check(is_equal_approx(player.rotation.y, current_rotation), "Coincident targets do not introduce an unstable turn")
+	player.position = Vector3(0, 0, 8)
+	defender.position = Vector3(4, 0, -8)
+	scene.mode = "battle"
+	scene.battle_actors = [player, defender]
+	player.set_meta("side", 0)
+	player.set_meta("rank", 0)
+	player.set_meta("unit_type", "archer")
+	player.set_meta("archer", true)
+	player.set_meta("origin", player.position)
+	defender.set_meta("side", 1)
+	defender.set_meta("rank", 0)
+	defender.set_meta("unit_type", "archer")
+	defender.set_meta("archer", true)
+	defender.set_meta("origin", defender.position)
+	scene.battle_pulse({"stage":"land", "player_hp":100, "player_max":100, "enemy_hp":100, "enemy_max":100})
+	check_facing(player, defender, "Live combat pulse turns the player toward the opposing unit")
+	check_facing(defender, player, "Live combat pulse turns the opposing unit toward the player")
 	print("BATTLE_ORIENTATION ", "PASS" if failures.is_empty() else failures)
 	scene.queue_free()
 	await process_frame

@@ -742,7 +742,7 @@ func unit_model(
 	else:
 		var rider_position = Vector3.ZERO
 		if unit_type == "cavalry":
-			var horse = model(root, "quaternius-animal/Horse.glb", Vector3.ZERO, .38, PI)
+			var horse = model(root, "quaternius-animal/Horse.glb", Vector3.ZERO, .38)
 			var horse_animation = (
 				horse.find_child("AnimationPlayer", true, false) as AnimationPlayer
 			)
@@ -807,6 +807,7 @@ func spawn_garrison(units: Array) -> void:
 				content, unit, Vector3(-5 + (count % 5) * 1.1, .02, 11.4 + (count / 5) * .65)
 			)
 			actor.set_meta("garrison", true)
+			actor.rotation.y = atan2(actor.position.x, actor.position.z)
 			count += 1
 
 
@@ -824,7 +825,8 @@ func battle(battle_data: Dictionary, order: Dictionary, defender: Dictionary) ->
 	clear()
 	mode = "battle"
 	camera_target = Vector3(0, 1, -3)
-	angle = .12
+	# The default view favours the player's formation front while retaining the whole line.
+	angle = 2.05
 	distance = 32
 	pitch = .42
 	update_camera()
@@ -1127,7 +1129,7 @@ func battle_pulse(battle_data: Dictionary) -> void:
 		var target = battle_target(actor)
 		if not is_instance_valid(target):
 			continue
-			face_unit_toward(actor, target)
+		face_unit_toward(actor, target)
 		var rank = int(actor.get_meta("rank", 0))
 		var delay = float(rank % 4) * .055
 		var ranged = bool(actor.get_meta("archer"))
@@ -1466,9 +1468,12 @@ func select_building(index: int) -> void:
 
 
 func spawn_townsfolk() -> void:
+	var roads: Array = city_data.get("roads", []).filter(func(road): return road.size() >= 2)
+	if roads.is_empty():
+		return
 	for i in range(14):
-		var road: Array = city_data["roads"][i % city_data["roads"].size()]
-		var actor = model(content, "mini-characters/character-soldier.glb", Vector3.ZERO, 1.12)
+		var road: Array = roads[i % roads.size()]
+		var actor = model(content, "mini-characters/character-male-a.glb", Vector3.ZERO, 1.12)
 		var player = actor.find_child("AnimationPlayer", true, false)
 		if player and player.has_animation("walk"):
 			player.play("walk")
@@ -1508,7 +1513,9 @@ func animate_town() -> void:
 		var segment = mini(road.size() - 2, int(distance_value))
 		var a = Vector2(road[segment][0], road[segment][1])
 		var b = Vector2(road[segment + 1][0], road[segment + 1][1])
-		var point = a.lerp(b, distance_value - segment) + Vector2(.35, 0)
+		var direction = (b - a).normalized()
+		var lane = direction.orthogonal() * (.35 if returning else -.35)
+		var point = a.lerp(b, distance_value - segment) + lane
 		item["node"].position = ground(point, .1)
 		item["node"].rotation.y = atan2(b.x - a.x, b.y - a.y) + (PI if returning else 0)
 	for item in smoke:

@@ -27,6 +27,7 @@ var route_source = -1
 var route_target = -1
 var route_preview: Dictionary = {}
 var allocations: Array = []
+var route_dispatch_button: Button
 var active_battle: Dictionary = {}
 var last_stage = ""
 var root_ui: Control
@@ -775,6 +776,7 @@ func open_city(id: int) -> void:
 	viewport_container.visible = true
 	scene_input.visible = true
 	scene.angle = .60
+	scene.pitch = .62
 	scene.distance = 68
 	scene.camera_target = Vector3(0, 1, 5)
 	scene.update_camera()
@@ -866,6 +868,8 @@ func refresh_sidebar() -> void:
 	clear(sidebar)
 	clear(sidebar_header)
 	clear(sidebar_actions)
+	route_dispatch_button = null
+	route_supply_label = null
 	job_labels.clear()
 	battle_bars.clear()
 	var title = "王国政务"
@@ -1485,7 +1489,7 @@ func focus_building(index: int) -> void:
 	selected_building_type = ""
 	select_lot(index)
 	var point = sim.state["cities"][city_id]["lots"][index]["position"]
-	scene.camera_target = Vector3(point[0], 0, point[1])
+	scene.camera_target = scene.ground(Vector2(point[0], point[1]), 1.0)
 	scene.distance = 48
 	scene.update_camera()
 
@@ -1584,17 +1588,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed:
 		if event.keycode == KEY_R:
 			build_rotation += PI / 12
-			scene.preview(
-				build_type,
-				build_point,
-				build_rotation,
-				(
-					Simulation
-					. Land
-					. placement_error(sim.state["cities"][city_id], build_type, build_point)
-					. is_empty()
-				)
-			)
+			if placement_has_ground:
+				update_placement(scene_input.get_local_mouse_position() * Vector2(viewport.size) / scene_input.size)
 		elif event.keycode == KEY_ESCAPE:
 			cancel_placement()
 
@@ -1769,6 +1764,44 @@ func begin_route() -> void:
 func allocation_changed(value: float, index: int) -> void:
 	allocations[index] = int(value)
 	update_route_supply_label()
+	update_route_dispatch_button()
+
+
+func route_dispatch_blocker() -> String:
+	if route_source < 0 or route_target < 0 or route_target >= sim.state["cities"].size():
+		return "请先选择目标城池。"
+	if not route_preview.get("error", "").is_empty():
+		return str(route_preview["error"])
+	var units: Array = sim.state["cities"][route_source]["units"]
+	if allocations.size() != units.size():
+		return "驻军已变化，请重新选择兵力。"
+	var squads := 0
+	for index in range(allocations.size()):
+		var count = int(allocations[index])
+		if count < 0 or count > int(units[index]["count"]):
+			return "可调兵力不足。"
+		squads += count
+	if squads == 0:
+		return "请选择至少一支出征小队。"
+	var fleet: Dictionary = sim.state["cities"][route_source]["fleet"]
+	if bool(route_preview.get("sea", false)):
+		if int(fleet["transport"]) * 6 < squads:
+			return "运输船容量不足，每艘可搭载 6 支小队。"
+		if int(fleet["warship"]) < 1:
+			return "跨海出征需要至少 1 艘护航战船。"
+	var march_days = maxi(1, ceili(float(route_preview["duration"]) / Simulation.DAY_SECONDS))
+	var needed_food = squads * (march_days + 2)
+	if int(sim.state["resources"]["food"]) < needed_food:
+		return "粮草不足，需要预留%d粮。" % needed_food
+	return ""
+
+
+func update_route_dispatch_button() -> void:
+	if not is_instance_valid(route_dispatch_button):
+		return
+	var blocker = route_dispatch_blocker()
+	route_dispatch_button.disabled = not blocker.is_empty()
+	route_dispatch_button.tooltip_text = blocker if not blocker.is_empty() else "确认部队、运输能力和预留粮草后出发。"
 
 
 func update_route_supply_label() -> void:
@@ -1824,11 +1857,16 @@ func route_sidebar() -> void:
 	route_supply_label = label(supplies, "", 14, Color("#b7c9bb"), true)
 	update_route_supply_label()
 	note(supplies, "每支小队每日消耗 1 粮。出发时预留行军所需粮草及 2 天战斗、撤退储备。")
-	button(sidebar_actions, "下令出发" if target["owner"] == "player" else "出征攻城", send_order, true)
+	route_dispatch_button = button(sidebar_actions, "下令出发" if target["owner"] == "player" else "出征攻城", send_order, true)
 	button(sidebar_actions, "查看目标", open_city.bind(route_target))
+	update_route_dispatch_button()
 
 
 func send_order() -> void:
+	var blocker = route_dispatch_blocker()
+	if not blocker.is_empty():
+		message(blocker)
+		return
 	var error = sim.dispatch(route_source, route_target, allocations)
 	if error.is_empty():
 		show_world()
@@ -2051,6 +2089,9 @@ func result_card(parent: Node, title: String, value: String, detail: String) -> 
 
 
 func update_dynamic() -> void:
+	if mode == "world" and route_source >= 0:
+		update_route_supply_label()
+		update_route_dispatch_button()
 	for item in job_labels:
 		if not is_instance_valid(item["label"]):
 			continue
@@ -2165,13 +2206,19 @@ func show_next_event() -> void:
 func resolve_event_choice(event_id: String, choice_id: String) -> void:
 	if event_id != event_event_id:
 		return
+	var previous_resources = sim.state["resources"].duplicate(true)
 	var error = sim.resolve_event(event_id, choice_id)
 	if not error.is_empty():
 		if is_instance_valid(event_error_label):
 			event_error_label.text = error
 		return
 	dismiss_event_window()
-	message("事件处理完成，结果已保存。")
+	var changes: Array[String] = []
+	for resource in ["gold", "food", "wood", "iron"]:
+		var difference = int(sim.state["resources"][resource]) - int(previous_resources[resource])
+		if difference != 0:
+			changes.append("%s %+d" % [{"gold":"金币", "food":"粮草", "wood":"木材", "iron":"铁矿"}[resource], difference])
+	message("事件处理完成 · " + ("、".join(changes) if not changes.is_empty() else "结果已记入王国日志"))
 	refresh_sidebar()
 
 

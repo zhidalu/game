@@ -16,6 +16,9 @@ var surface: TextureRect
 var atlas: Image
 var shader: ShaderMaterial
 var font: Font
+var regions_revision := 0
+var country_label_cache_key := ""
+var country_label_cache: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -40,9 +43,15 @@ func _ready() -> void:
 func set_regions(new_regions: Array, current_selection: int) -> void:
 	regions = new_regions
 	selected_region = current_selection
+	regions_revision += 1
+	country_label_cache_key = ""
 	var colors := PackedColorArray([Color.TRANSPARENT])
-	for region in regions:
+	# The province texture contains 144 legacy color regions. New cities are
+	# rendered as point settlements and must not overflow the shader palette.
+	for region in regions.slice(0, 144):
 		colors.append(owner_color(str(region["owner"])))
+	while colors.size() < 145:
+		colors.append(Color("#526b70"))
 	shader.set_shader_parameter("palette", colors)
 	shader.set_shader_parameter("selected_id", selected_region + 1)
 	queue_redraw()
@@ -91,33 +100,144 @@ func _text(p: Vector2, text: String, sz: int, color: Color) -> void:
 	draw_string(font, q, text, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, color)
 
 
+func country_label_layout() -> Array[Dictionary]:
+	var cache_key = "%d:%.3f:%.1f:%.1f:%.1f:%.1f" % [regions_revision, zoom, pan.x, pan.y, size.x, size.y]
+	if cache_key == country_label_cache_key:
+		return country_label_cache
+	var labels: Array[Dictionary] = []
+	if regions.is_empty() or zoom < .92 or size.x < 140 or size.y < 100:
+		country_label_cache = labels
+		country_label_cache_key = cache_key
+		return labels
+	var positions: Dictionary = {}
+	for faction in DATA["factions"]:
+		positions[str(faction["id"])] = {
+			"name": str(faction["name"]),
+			"sum": Vector2.ZERO,
+			"count": 0,
+			"nearest": Vector2.ZERO,
+			"nearest_distance": INF
+		}
+	var visible_area = Rect2(Vector2.ZERO, size)
+	var screen_center = size * .5
+	var world_factor = _factor()
+	var world_origin = _origin()
+	for region in regions:
+		var owner = str(region["owner"])
+		if not positions.has(owner):
+			continue
+		positions[owner]["sum"] += Vector2(region["position"][0], region["position"][1])
+		positions[owner]["count"] += 1
+		var screen_position = world_origin + Vector2(region["position"][0], region["position"][1]) * world_factor
+		if visible_area.has_point(screen_position):
+			var distance_to_center = screen_position.distance_squared_to(screen_center)
+			if distance_to_center < float(positions[owner]["nearest_distance"]):
+				positions[owner]["nearest"] = screen_position
+				positions[owner]["nearest_distance"] = distance_to_center
+	var f = _factor()
+	var origin = _origin()
+	var font_size = 12 if zoom < 1.35 else (14 if zoom < 2.2 else 17)
+	for info in positions.values():
+		if int(info["count"]) == 0:
+			continue
+		var name = str(info["name"])
+		var width = font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 22
+		var anchor: Vector2 = origin + info["sum"] / float(info["count"]) * f
+		if zoom >= 1.55 or not visible_area.has_point(anchor):
+			if is_inf(float(info["nearest_distance"])):
+				continue
+			anchor = info["nearest"]
+		anchor += Vector2(0, -28)
+		if not Rect2(Vector2(0, 40), size - Vector2(0, 80)).has_point(anchor):
+			continue
+		labels.append({
+			"name": name,
+			"center": anchor,
+			"width": width,
+			"height": font_size + 12,
+			"font_size": font_size
+		})
+	var minimum = Vector2(14, 56)
+	var maximum_y = maxf(minimum.y, size.y - 42)
+	for label_info in labels:
+		var half_width = float(label_info["width"]) * .5
+		label_info["center"].x = (
+			clampf(float(label_info["center"].x), minimum.x + half_width, size.x - minimum.x - half_width)
+			if half_width <= (size.x - minimum.x * 2.0) * .5
+			else size.x * .5
+		)
+		label_info["center"].y = clampf(float(label_info["center"].y), minimum.y, maximum_y)
+	for iteration in range(28):
+		var moved = false
+		for i in range(labels.size()):
+			for j in range(i + 1, labels.size()):
+				var first: Dictionary = labels[i]
+				var second: Dictionary = labels[j]
+				var delta: Vector2 = first["center"] - second["center"]
+				var overlap_x = (float(first["width"]) + float(second["width"])) * .5 + 8 - absf(delta.x)
+				var overlap_y = (float(first["height"]) + float(second["height"])) * .5 + 7 - absf(delta.y)
+				if overlap_x <= 0 or overlap_y <= 0:
+					continue
+				var sign_x = signf(delta.x) if not is_zero_approx(delta.x) else (1.0 if i % 2 == 0 else -1.0)
+				var sign_y = signf(delta.y) if not is_zero_approx(delta.y) else -1.0
+				if overlap_x < overlap_y:
+					first["center"].x += sign_x * (overlap_x + 2) * .5
+					second["center"].x -= sign_x * (overlap_x + 2) * .5
+				else:
+					first["center"].y += sign_y * (overlap_y + 2) * .5
+					second["center"].y -= sign_y * (overlap_y + 2) * .5
+				for label_info in [first, second]:
+					var half_width = float(label_info["width"]) * .5
+					label_info["center"].x = (
+						clampf(float(label_info["center"].x), minimum.x + half_width, size.x - minimum.x - half_width)
+						if half_width <= (size.x - minimum.x * 2.0) * .5
+						else size.x * .5
+					)
+					label_info["center"].y = clampf(float(label_info["center"].y), minimum.y, maximum_y)
+				moved = true
+		if not moved:
+			break
+	var placed: Array[Dictionary] = []
+	for info in labels:
+		var rect = Rect2(info["center"] - Vector2(info["width"], info["height"]) * .5, Vector2(info["width"], info["height"]))
+		var overlap = false
+		for previous in placed:
+			var previous_rect = Rect2(previous["center"] - Vector2(previous["width"], previous["height"]) * .5, Vector2(previous["width"], previous["height"]))
+			if rect.grow(3).intersects(previous_rect):
+				overlap = true
+				break
+		if not overlap and rect.position.y >= 40 and rect.end.y <= size.y - 32:
+			placed.append(info)
+	country_label_cache = placed
+	country_label_cache_key = cache_key
+	return country_label_cache
+
+
+func _draw_country_labels() -> void:
+	for info in country_label_layout():
+		var rect = Rect2(
+			Vector2(float(info["center"].x) - float(info["width"]) * .5, float(info["center"].y) - float(info["height"]) * .5),
+			Vector2(float(info["width"]), float(info["height"]))
+		)
+		draw_rect(rect, Color("#14262bd9"))
+		draw_rect(rect, Color("#ddc58c80"), false, 1.0)
+		var baseline = Vector2(rect.position.x + 11, float(info["center"].y) + float(info["font_size"]) * .36)
+		draw_string_outline(font, baseline, str(info["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, int(info["font_size"]), 3, Color("#10191b"))
+		draw_string(font, baseline, str(info["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, int(info["font_size"]), Color("#f2e6c7"))
+
+
 func _draw() -> void:
 	if regions.is_empty():
 		return
 	var f := _factor()
 	var o := _origin()
-	# 国家名称始终保留，缩小时使用较小字号，放大后逐渐增强可读性。
-	if zoom >= 1.0:
-		for faction in DATA["factions"]:
-			var center := Vector2.ZERO
-			var count := 0
-			for region in regions:
-				if region["owner"] == faction["id"]:
-					center += Vector2(region["position"][0], region["position"][1])
-					count += 1
-			if count > 0:
-				_text(
-					o + center / float(count) * f + Vector2(0, -50),
-					faction["name"],
-					13 if zoom < 1.35 else (16 if zoom < 2.2 else 20),
-					Color("#f2e5c3d8")
-				)
+	_draw_country_labels()
 	var places := [
-		[Vector2(640, 1250), "艾 瑟 兰"],
-		[Vector2(2600, 660), "曙 光 大 陆"],
-		[Vector2(3050, 1950), "沙 海 大 陆"],
-		[Vector2(2000, 1580), "碎 星 洋"],
-		[Vector2(1620, 450), "北 境 海 峡"]
+		[Vector2(500, 610), "艾 瑟 兰"],
+		[Vector2(1475, 620), "曙 光 大 陆"],
+		[Vector2(2650, 650), "沙 海 大 陆"],
+		[Vector2(900, 1860), "风 暴 群 岛"],
+		[Vector2(3050, 1860), "翡 翠 南 陆"]
 	]
 	if zoom < 1.4:
 		for place in places:
@@ -144,7 +264,7 @@ func _draw() -> void:
 		if capital:
 			draw_line(p + Vector2(-3, 0), p + Vector2(3, 0), Color("#fff0bd"), 2, true)
 			draw_line(p + Vector2(0, -3), p + Vector2(0, 3), Color("#fff0bd"), 2, true)
-		if zoom > 1.75 or i == selected_region or i == hovered_region:
+		if zoom > 2.45 or capital or i == selected_region or i == hovered_region:
 			_text(p + Vector2(0, 18), region["name"], 13 if capital else 12, Color("#fff0d0"))
 	draw_string(
 		font,
@@ -159,7 +279,7 @@ func _draw() -> void:
 	draw_string(
 		font,
 		Vector2(16, size.y - 11),
-		"三大陆  ·  30 国  ·  144 城   |   %s" % ("选择目标城池规划路线" if route_mode else "点击城池或辖区进入城市"),
+		"五大陆  ·  78 国  ·  390 城   |   %s" % ("选择目标城池规划路线" if route_mode else "点击城池或辖区进入城市"),
 		HORIZONTAL_ALIGNMENT_LEFT,
 		-1,
 		12,
@@ -184,6 +304,21 @@ func _find_region(point: Vector2) -> int:
 	var world: Vector2 = (point - _origin()) / _factor()
 	if not Rect2(Vector2.ZERO, WORLD).has_point(world):
 		return -1
+	# Cities beyond the legacy province texture are selectable by their map
+	# marker. Use screen-space distance so this remains reliable at every zoom.
+	var nearest := -1
+	var nearest_distance := INF
+	var marker_radius := clampf(16.0 / maxf(zoom, 1.0), 7.0, 18.0)
+	for i in range(regions.size()):
+		var city_world := Vector2(regions[i]["position"][0], regions[i]["position"][1])
+		var distance := city_world.distance_to(world)
+		if distance < marker_radius and distance < nearest_distance:
+			nearest = i
+			nearest_distance = distance
+	if nearest >= 144:
+		return nearest
+	if nearest >= 0 and nearest_distance < marker_radius * 0.72:
+		return nearest
 	return roundi(atlas.get_pixel(int(world.x), int(world.y)).r * 255) - 1
 
 
@@ -239,13 +374,41 @@ func set_orders(new_orders: Array, route: Array = []) -> void:
 func _draw_route(
 	points: Array, o: Vector2, f: float, color: Color, width: float
 ) -> PackedVector2Array:
-	var line = PackedVector2Array()
-	for point in points:
-		line.append(o + Vector2(point[0], point[1]) * f)
+	var line = _route_points(points, o, f)
 	if line.size() > 1:
 		draw_polyline(line, Color("#10262dc0"), width + 2, true)
 		draw_polyline(line, color, width, true)
 	return line
+
+
+func _route_points(points: Array, o: Vector2, f: float) -> PackedVector2Array:
+	var line = PackedVector2Array()
+	for point in points:
+		line.append(o + Vector2(point[0], point[1]) * f)
+	return line
+
+
+func _draw_dashed_route(line: PackedVector2Array, color: Color, width: float) -> void:
+	var travelled = 0.0
+	for index in range(1, line.size()):
+		var start = line[index - 1]
+		var finish = line[index]
+		var length = start.distance_to(finish)
+		if length < .1:
+			continue
+		var direction = (finish - start) / length
+		var offset = 0.0
+		while offset < length:
+			var phase = fposmod(travelled + offset, 14.0)
+			var drawing = phase < 8.0
+			var dash_end = minf(length, offset + (8.0 - phase if drawing else 14.0 - phase))
+			if drawing:
+				var dash_start = start + direction * offset
+				var dash_finish = start + direction * dash_end
+				draw_line(dash_start, dash_finish, Color("#10262dc0"), width + 2, true)
+				draw_line(dash_start, dash_finish, color, width, true)
+			offset = maxf(dash_end, offset + .001)
+		travelled += length
 
 
 func _draw_routes(o: Vector2, f: float) -> void:
@@ -256,15 +419,16 @@ func _draw_routes(o: Vector2, f: float) -> void:
 	for order in orders:
 		if order["status"] == "done":
 			continue
-		var line = _draw_route(
-			order["points"], o, f, Color("#83d4d5") if order["sea"] else Color("#e3bc6d"), 1.8
-		)
+		var route_color = Color("#8bd7d7") if order["sea"] else Color("#e3bc6d")
+		var line = _route_points(order["points"], o, f) if order["sea"] else _draw_route(order["points"], o, f, route_color, 1.8)
+		if order["sea"]:
+			_draw_dashed_route(line, route_color, 2.2)
 		if line.size() < 2:
 			continue
 		var length = 0.0
 		for i in range(1, line.size()):
 			length += line[i - 1].distance_to(line[i])
-		var progress = clampf(float(order["elapsed"]) / float(order["duration"]), 0, 1) * length
+		var progress = clampf(float(order["elapsed"]) / maxf(.001, float(order["duration"])), 0, 1) * length
 		var position = line[0]
 		for i in range(1, line.size()):
 			var segment = line[i - 1].distance_to(line[i])
@@ -273,7 +437,14 @@ func _draw_routes(o: Vector2, f: float) -> void:
 				break
 			progress -= segment
 			position = line[i]
+		if order["status"] == "battle":
+			position = line[-1]
 		draw_circle(position, 9, Color("#14353b"))
+		var direction = (line[-1] - line[-2]).normalized()
+		if direction.length_squared() > .001:
+			var tip = line[-1] - direction * 9
+			var normal = direction.orthogonal()
+			draw_colored_polygon(PackedVector2Array([tip, tip - direction * 8 + normal * 4, tip - direction * 8 - normal * 4]), route_color)
 		if order["sea"]:
 			draw_colored_polygon(
 				PackedVector2Array(
@@ -309,9 +480,10 @@ func _draw_routes(o: Vector2, f: float) -> void:
 				),
 				Color("#ffe1ab")
 			)
-		_text(
-			position + Vector2(0, 21),
-			"%d 秒" % ceili(maxf(0, float(order["duration"]) - float(order["elapsed"]))),
-			11,
-			Color("#f6eacb")
-		)
+		if zoom >= 1.25:
+			_text(
+				position + Vector2(0, 21),
+				"交战中" if order["status"] == "battle" else "%d 秒" % ceili(maxf(0, float(order["duration"]) - float(order["elapsed"]))),
+				11,
+				Color("#f6eacb")
+			)

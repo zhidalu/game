@@ -146,6 +146,19 @@ func run_checks() -> void:
 				check_layout(str(resolution) + "route allocation")
 				check(is_instance_valid(game.route_supply_label), "Route supply label must exist")
 				check(game.sidebar_actions.visible, "Route confirmation must stay visible")
+				check(is_instance_valid(game.route_dispatch_button), "Route confirmation button must exist")
+				check(not game.route_dispatch_button.disabled, "A valid route with sufficient supplies should be dispatchable")
+				var saved_allocations = game.allocations.duplicate()
+				game.allocations.fill(0)
+				game.update_route_dispatch_button()
+				check(game.route_dispatch_button.disabled and game.route_dispatch_button.tooltip_text.contains("请选择"), "Zero troops must disable dispatch and explain why")
+				game.allocations = saved_allocations
+				var saved_food = int(game.sim.state["resources"]["food"])
+				game.sim.state["resources"]["food"] = 0
+				game.update_route_dispatch_button()
+				check(game.route_dispatch_button.disabled and game.route_dispatch_button.tooltip_text.contains("粮草不足"), "Insufficient food must disable dispatch and explain the reserve")
+				game.sim.state["resources"]["food"] = saved_food
+				game.update_route_dispatch_button()
 				found_route = true
 				break
 		check(found_route, "A valid adjacent route should be tested")
