@@ -723,10 +723,16 @@ func build_lot(root: Node3D, lot: Dictionary) -> void:
 	art.build_lot(root, lot)
 
 
-func unit_model(parent: Node3D, unit: Dictionary, point: Vector3, enemy: bool = false) -> Node3D:
+func unit_model(
+	parent: Node3D,
+	unit: Dictionary,
+	point: Vector3,
+	enemy: bool = false,
+	face_negative_z: bool = false
+) -> Node3D:
 	var root = Node3D.new()
 	root.position = point
-	if enemy:
+	if face_negative_z:
 		root.rotation.y = PI
 	parent.add_child(root)
 	var data: Dictionary = Sim.UNITS[unit["type"]]
@@ -962,7 +968,8 @@ func battle(battle_data: Dictionary, order: Dictionary, defender: Dictionary) ->
 				rear_index += 1
 			else:
 				front_index += 1
-			var actor = unit_model(content, unit, point, side == 1)
+			# Player formations stand at +Z and face -Z. The opposing side faces +Z.
+			var actor = unit_model(content, unit, point, side == 1, side == 0)
 			actor.set_meta("side", side)
 			actor.set_meta("origin", point)
 			actor.set_meta("archer", unit["type"] == "archer")
@@ -1120,6 +1127,7 @@ func battle_pulse(battle_data: Dictionary) -> void:
 		var target = battle_target(actor)
 		if not is_instance_valid(target):
 			continue
+			face_unit_toward(actor, target)
 		var rank = int(actor.get_meta("rank", 0))
 		var delay = float(rank % 4) * .055
 		var ranged = bool(actor.get_meta("archer"))
@@ -1181,6 +1189,15 @@ func battle_pulse(battle_data: Dictionary) -> void:
 			if mode == "battle" and is_instance_valid(content) and battle_generation == generation:
 				battle_sync_casualties(casualty_data)
 	)
+
+
+func face_unit_toward(actor: Node3D, target: Node3D) -> void:
+	var direction = target.global_position - actor.global_position
+	direction.y = 0
+	if direction.length_squared() < .0001:
+		return
+	# Mini Characters and Mini Forest models use +Z as their visible forward axis.
+	actor.rotation.y = atan2(direction.x, direction.z)
 
 
 func play_battle_sound(kind: String) -> void:
