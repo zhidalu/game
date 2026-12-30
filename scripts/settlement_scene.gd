@@ -10,6 +10,7 @@ var foliage_templates: Dictionary = {}
 var landscape_cache: Dictionary = {}
 var art: RefCounted
 var material_cache: Dictionary = {}
+var civilization_material_cache: Dictionary = {}
 var box_mesh_cache: Dictionary = {}
 var selection_marker: Node3D
 var pitch = .62
@@ -36,6 +37,24 @@ var battle_audio: Dictionary = {}
 var terrain_color = Color("#71906a")
 var time = 0.0
 var flotilla: Array = []
+
+const CIVILIZATION_STYLES = ["北境石堡", "河谷城邦", "海湾商邦", "沙海王朝"]
+
+
+func civilization_index() -> int:
+	var owner = str(city_data.get("owner", "player"))
+	if owner == "player":
+		return 0
+	var faction_number = int(owner.trim_prefix("faction_")) if owner.begins_with("faction_") else 0
+	return mini(3, maxi(0, floori(float(faction_number - 1) / 8.0)))
+
+
+func civilization_style() -> String:
+	return CIVILIZATION_STYLES[civilization_index()]
+
+
+func civilization_color() -> Color:
+	return [Color("#748391"), Color("#b19b74"), Color("#628b98"), Color("#bd995f")][civilization_index()]
 
 
 func _ready() -> void:
@@ -122,8 +141,26 @@ func model(
 	value.position = position
 	value.scale = Vector3.ONE * scale_value
 	value.rotation.y = rotation
+	if mode == "city" and (path.begins_with("kaykit-medieval/building_") or path == "castle-kit/wall.glb"):
+		apply_civilization_tint(value)
 	parent.add_child(value)
 	return value
+
+
+func apply_civilization_tint(root: Node3D) -> void:
+	var tint = civilization_color()
+	for mesh in root.find_children("*", "MeshInstance3D", true, false):
+		if mesh.mesh == null:
+			continue
+		for surface_index in range(mesh.mesh.get_surface_count()):
+			var original = mesh.mesh.surface_get_material(surface_index)
+			if original is StandardMaterial3D:
+				var cache_key = "%d:%d:%d" % [original.get_instance_id(), surface_index, civilization_index()]
+				if not civilization_material_cache.has(cache_key):
+					var tinted = original.duplicate() as StandardMaterial3D
+					tinted.albedo_color = original.albedo_color.lerp(tint, .2)
+					civilization_material_cache[cache_key] = tinted
+				mesh.set_surface_override_material(surface_index, civilization_material_cache[cache_key])
 
 
 func clear() -> void:
@@ -166,11 +203,22 @@ func house(parent: Node3D, position: Vector3, level: int = 1, size_value: float 
 
 
 func tower(parent: Node3D, position: Vector3, height: int, scale_value: float = 1.3) -> void:
-	var base = model(parent, "castle-kit/tower-square-base.glb", position, scale_value)
+	var hexagonal = civilization_index() == 2
+	var prefix = "castle-kit/tower-hexagon-" if hexagonal else "castle-kit/tower-square-"
+	var base = model(parent, prefix + "base.glb", position, scale_value)
 	for floor_index in range(height):
-		model(base, "castle-kit/tower-square-mid-windows.glb", Vector3(0, 1 + floor_index, 0))
-	var roof = model(base, "castle-kit/tower-square-top-roof-high.glb", Vector3(0, 1 + height, 0))
-	recolor(roof, Color("#596069"))
+		model(base, prefix + ("mid.glb" if hexagonal else "mid-windows.glb"), Vector3(0, 1 + floor_index, 0))
+	var roof_path = prefix + ("top.glb" if civilization_index() == 3 else ("roof.glb" if hexagonal else "top-roof-high.glb"))
+	var roof = model(base, roof_path, Vector3(0, 1 + height, 0))
+	var roof_colors = [Color("#596069"), Color("#876647"), Color("#536977"), Color("#9b6539")]
+	for mesh in base.find_children("*", "MeshInstance3D", true, false):
+		if mesh.mesh != null and mesh.mesh.get_surface_count() > 0:
+			var original = mesh.mesh.surface_get_material(0)
+			if original is StandardMaterial3D:
+				var tinted = original.duplicate() as StandardMaterial3D
+				tinted.albedo_color = original.albedo_color.lerp(civilization_color(), .18)
+				mesh.material_override = tinted
+	recolor(roof, roof_colors[civilization_index()])
 
 
 func city(city: Dictionary, selection: int = -1) -> void:
@@ -356,13 +404,13 @@ func build_city_walls() -> void:
 		for i in range(boundary.size()):
 			var a: Vector2 = boundary[i]
 			var b: Vector2 = boundary[(i + 1) % boundary.size()]
-			var steps = ceili(a.distance_to(b) / 1.1)
+			var steps = ceili(a.distance_to(b) / 1.7)
 			var direction = (b - a).normalized()
 			for j in range(steps):
 				var p = a.lerp(b, (float(j) + .5) / steps)
 				var gateway = false
 				for gate in Land.gates(city_data):
-					if p.distance_to(gate) < 3.0:
+					if p.distance_to(gate) < 2.7:
 						gateway = true
 				if gateway or Land.water_distance(city_data, p) < 2:
 					continue
@@ -370,23 +418,19 @@ func build_city_walls() -> void:
 					wall_root,
 					"castle-kit/wall.glb",
 					ground(p),
-					1.8,
-					atan2(direction.x, direction.y) + PI * .5
+					1.65,
+					atan2(direction.x, direction.y)
 				)
 				for mesh in wall.find_children("*", "MeshInstance3D", true, false):
-					mesh.material_override = art.surface("stone", Color("#98998b"))
+						mesh.material_override = art.surface("stone", civilization_color().lerp(Color("#98998b"), .55))
 			if Land.water_distance(city_data, a) >= 2:
 				tower(wall_root, ground(a), 1, 1.6)
 	for gate in Land.gates(city_data):
 		if Land.water_distance(city_data, gate) < 2:
 			continue
-		var entry = model(
-			wall_root, "castle-kit/gate.glb", ground(gate), 1.8, PI * .5 if absf(gate.x) > 20 else 0
-		)
-		for mesh in entry.find_children("*", "MeshInstance3D", true, false):
-			mesh.material_override = art.surface("stone", Color("#918d7d"))
+		build_gatehouse(wall_root, gate)
 		var label_node = Label3D.new()
-		label_node.text = "城门"
+		label_node.text = civilization_style() + " · 城门"
 		label_node.position = ground(gate, 4.5)
 		label_node.font_size = 28
 		label_node.pixel_size = .012
@@ -395,6 +439,53 @@ func build_city_walls() -> void:
 		content.add_child(label_node)
 	batch_static_models(wall_root)
 
+func build_gatehouse(parent: Node3D, gate: Vector2) -> void:
+	var tangent = Vector2.RIGHT
+	var closest_distance = INF
+	for boundary in Land.boundaries(city_data):
+		for index in range(boundary.size()):
+			var a: Vector2 = boundary[index]
+			var b: Vector2 = boundary[(index + 1) % boundary.size()]
+			var closest = Geometry2D.get_closest_point_to_segment(gate, a, b)
+			var distance_to_edge = gate.distance_squared_to(closest)
+			if distance_to_edge < closest_distance:
+				closest_distance = distance_to_edge
+				tangent = (b - a).normalized()
+	var gate_root = Node3D.new()
+	gate_root.name = "Gatehouse"
+	gate_root.position = ground(gate)
+	gate_root.rotation.y = atan2(-tangent.y, tangent.x)
+	parent.add_child(gate_root)
+	var stone = civilization_color().lerp(Color("#b6ad96"), .55)
+	for side in [-1.0, 1.0]:
+		art.solid(gate_root, Vector3(side * 1.95, 1.05, 0), Vector3(.9, 2.1, 1.7), "stone", stone)
+		tower(gate_root, Vector3(side * 2.65, 0, 0), 2, 1.5)
+	var geometry = SurfaceTool.new()
+	geometry.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for segment in range(12):
+		var angle_a = PI * segment / 12.0
+		var angle_b = PI * (segment + 1) / 12.0
+		var vertices: Array[Vector3] = []
+		for depth in [-.86, .86]:
+			for pair in [[1.5, angle_a], [2.4, angle_a], [2.4, angle_b], [1.5, angle_b]]:
+				vertices.append(Vector3(cos(pair[1]) * pair[0], 2.1 + sin(pair[1]) * pair[0], depth))
+		for face in [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]:
+			for corner in [0, 1, 2, 0, 2, 3]:
+				var vertex = vertices[face[corner]]
+				geometry.set_uv(Vector2(vertex.x, vertex.y) * .5)
+				geometry.add_vertex(vertex)
+	geometry.generate_normals()
+	var arch = MeshInstance3D.new()
+	arch.name = "PassageArch"
+	arch.mesh = geometry.commit()
+	arch.material_override = art.surface("stone", stone)
+	gate_root.add_child(arch)
+	for index in range(7):
+		art.solid(gate_root, Vector3(-2.1 + index * .7, 4.55, 0), Vector3(.42, .5, 1.7), "stone", stone)
+	var portcullis = model(gate_root, "castle-kit/gate.glb", Vector3(0, 1.25, 0), 3.0, PI * .5)
+	portcullis.name = "RaisedPortcullis"
+	for mesh in portcullis.find_children("*", "MeshInstance3D", true, false):
+		mesh.material_override = material(Color("#534a3b"))
 
 func near_road(point: Vector2, width: float) -> bool:
 	for road in city_data.get("roads", []):
@@ -1325,6 +1416,7 @@ func city_signature(city: Dictionary) -> String:
 	return JSON.stringify(
 		[
 			city["position"],
+			city.get("owner", ""),
 			city["lots"],
 			city["units"],
 			city["fleet"],

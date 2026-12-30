@@ -52,14 +52,43 @@ func solid(
 func house(
 	parent: Node3D, point: Vector3, level: int = 1, size_value: float = 1.7, variant: int = 0
 ) -> Node3D:
-	var tall = level >= 2 or variant % 4 == 0
-	var path = (
-		"kaykit-medieval/building_home_B_blue.gltf"
-		if tall
-		else "kaykit-medieval/building_home_A_blue.gltf"
-	)
-	var source_width = .875 if tall else .792
-	return scene.model(parent, path, local_ground(parent, point), size_value * 2.75 / source_width)
+	var style = scene.civilization_index()
+	if style == 0:
+		var tall = level >= 2 or variant % 4 == 0
+		var path = "kaykit-medieval/building_home_B_blue.gltf" if tall else "kaykit-medieval/building_home_A_blue.gltf"
+		return scene.model(parent, path, local_ground(parent, point), size_value * 2.75 / (.875 if tall else .792))
+	var home = Node3D.new()
+	home.name = "CivilizationHouse%d" % style
+	home.position = local_ground(parent, point)
+	parent.add_child(home)
+	var width = size_value * 2.5
+	var floors = 2 if level >= 2 else 1
+	var wall_color = [Color.WHITE, Color("#d4c5a0"), Color("#c3d4cf"), Color("#d7b577")][style]
+	for floor_index in range(floors):
+		var y = floor_index * 1.55
+		solid(home, Vector3(0, y + .77, 0), Vector3(width, 1.55, width * .85), "plaster", wall_color)
+		for side in [-1.0, 1.0]:
+			for offset in [-.28, .28]:
+				solid(home, Vector3(offset * width, y + .95, side * width * .43), Vector3(.36, .54, .09), "wood", Color("#454c4c"))
+		if style == 1:
+			for side in [-1.0, 1.0]:
+				solid(home, Vector3(side * width * .46, y + .77, 0), Vector3(.13, 1.6, width * .9), "wood", Color("#655343"))
+	var roof_y = floors * 1.55
+	if style == 3:
+		solid(home, Vector3(0, roof_y, 0), Vector3(width * 1.08, .18, width * .94), "stone", wall_color)
+		for side in [-1.0, 1.0]:
+			solid(home, Vector3(side * width * .51, roof_y + .22, 0), Vector3(.14, .45, width * .94), "plaster", wall_color)
+			solid(home, Vector3(0, roof_y + .22, side * width * .44), Vector3(width, .45, .14), "plaster", wall_color)
+	else:
+		var roof_path = "fantasy-town-kit/roof-high-gable.glb" if style == 1 else "fantasy-town-kit/roof-gable.glb"
+		var roof = scene.model(home, roof_path, Vector3(0, roof_y, 0), width)
+		for mesh in roof.find_children("*", "MeshInstance3D", true, false):
+			mesh.material_override = surface("roof", Color("#9e6546") if style == 1 else Color("#4c7f87"))
+	if style == 2:
+		var awning = scene.model(home, "fantasy-town-kit/overhang.glb", Vector3(0, 1.35, width * .57), width * .7)
+		awning.rotation.y = PI * .5
+	solid(home, Vector3(0, .56, width * .44), Vector3(.5, 1.12, .12), "wood", Color("#64503b"))
+	return home
 
 
 func fence(parent: Node3D, a: Vector3, b: Vector3) -> void:
