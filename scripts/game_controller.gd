@@ -91,6 +91,9 @@ var compact_layout := false
 var header_identity: Control
 var header_spacer: Control
 var header_time_box: Control
+var header_stack: BoxContainer
+var header_primary: HBoxContainer
+var header_secondary: HBoxContainer
 var header_actions: HBoxContainer
 var sidebar_tween: Tween
 var drawer_tween: Tween
@@ -103,7 +106,12 @@ func _ready() -> void:
 	title_font = SystemFont.new()
 	title_font.font_names = PackedStringArray(["Microsoft YaHei", "Noto Sans CJK SC", "SimHei"])
 	make_interface()
-	DisplayServer.window_set_min_size(Vector2i(1100, 700))
+	DisplayServer.window_set_min_size(Vector2i(520, 600))
+	var usable = DisplayServer.screen_get_usable_rect()
+	if usable.size.x > 0 and usable.size.y > 0:
+		var maximum = usable.size - Vector2i(24, 48)
+		var window_size = DisplayServer.window_get_size()
+		DisplayServer.window_set_size(Vector2i(mini(window_size.x, maximum.x), mini(window_size.y, maximum.y)))
 	sidebar_visible = false
 	show_world()
 	DisplayServer.window_set_title("边境王冠 · 拓建与开荒")
@@ -134,6 +142,9 @@ func label(
 ) -> Label:
 	var value = Label.new()
 	value.text = text
+	value.tooltip_text = text
+	value.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if size >= 18:
 		value.add_theme_font_override("font", title_font)
 	value.add_theme_font_size_override("font_size", size)
@@ -218,7 +229,13 @@ func make_interface() -> void:
 	root_ui.add_child(background)
 	header_panel = panel(root_ui, Rect2(18, 14, 1404, 64), Color("#111820"))
 	var header = header_panel
-	var header_row = row(header, 16)
+	header_stack = BoxContainer.new()
+	header_stack.add_theme_constant_override("separation", 10)
+	header_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(header_stack)
+	header_primary = row(header_stack, 10)
+	header_primary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var header_row = header_primary
 	header_identity = column(header_row, 0)
 	var identity = header_identity
 	identity.custom_minimum_size.x = 160
@@ -226,7 +243,8 @@ func make_interface() -> void:
 	label(identity, "F R O N T I E R   C R O W N", 9, Color("#a99673"))
 	for item in [["gold", "国库"], ["food", "粮仓"], ["wood", "木材"], ["iron", "铁矿"]]:
 		var metric_wrap = PanelContainer.new()
-		metric_wrap.custom_minimum_size = Vector2(94, 42)
+		metric_wrap.custom_minimum_size = Vector2(72, 42)
+		metric_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var metric_style = StyleBoxFlat.new()
 		metric_style.bg_color = Color("#172027")
 		metric_style.border_color = Color("#354a48")
@@ -239,15 +257,17 @@ func make_interface() -> void:
 		metric_wrap.add_theme_stylebox_override("panel", metric_style)
 		header_row.add_child(metric_wrap)
 		var metric = column(metric_wrap, 0)
-		metric.custom_minimum_size.x = 78
+		metric.custom_minimum_size.x = 0
 		label(metric, item[1], 12, Color("#a7bcb3"))
 		metric_labels[item[0]] = label(metric, "", 16, Color("#f0e5c9"))
-	header_actions = row(header_row, 6)
+	header_secondary = row(header_stack, 8)
+	header_secondary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header_actions = row(header_secondary, 6)
 	header_actions.add_theme_constant_override("separation", 6)
 	header_spacer = Control.new()
 	header_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header_row.add_child(header_spacer)
-	header_time_box = column(header_row, 1)
+	header_secondary.add_child(header_spacer)
+	header_time_box = row(header_secondary, 8)
 	var time_box = header_time_box
 	date_label = label(time_box, "", 11, Color("#d7d5c5"))
 	var save_button = button(time_box, "存档管理", save_game)
@@ -295,10 +315,11 @@ func make_interface() -> void:
 	sidebar_scroll = ScrollContainer.new()
 	sidebar_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sidebar_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sidebar_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
 	drawer.add_child(sidebar_scroll)
 	sidebar_actions = row(drawer, 8)
 	sidebar = column(sidebar_scroll, 10)
-	sidebar.custom_minimum_size.x = 344
+	sidebar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	footer_panel = panel(root_ui, Rect2(18, 826, 1404, 30), Color("#101b1ecc"))
 	footer_panel.z_index = 22
 	footer = row(footer_panel, 12)
@@ -310,7 +331,10 @@ func make_interface() -> void:
 	footer.add_child(status_label)
 	nav_panel = panel(root_ui, Rect2(), Color("#121b24f5"))
 	nav_panel.z_index = 24
-	nav_body = column(nav_panel, 7)
+	var navigation_style = nav_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	navigation_style.content_margin_left = 10
+	navigation_style.content_margin_right = 10
+	nav_body = column(nav_panel, 5)
 	build_tray = panel(root_ui, Rect2(), Color("#121b24f5"))
 	build_tray.z_index = 23
 	build_tray_body = column(build_tray, 8)
@@ -322,10 +346,14 @@ func make_interface() -> void:
 func layout_interface() -> void:
 	if not is_instance_valid(root_ui):
 		return
-	var width = maxf(1100, root_ui.size.x)
-	var height = maxf(700, root_ui.size.y)
+	var width = maxf(1, root_ui.size.x)
+	var height = maxf(1, root_ui.size.y)
 	compact_layout = width < 1250
-	var main_rect = Rect2(0, 76, width, height - 110)
+	var narrow = width < 1100
+	var header_height = 116.0 if narrow else 76.0
+	var top = header_height + 12.0
+	var bottom = height - 46.0
+	var main_rect = Rect2(0, header_height, width, maxf(1, height - header_height - 34))
 	map_frame.position = main_rect.position
 	map_frame.size = main_rect.size
 	map.position = main_rect.position
@@ -335,37 +363,67 @@ func layout_interface() -> void:
 	viewport.size = Vector2i(main_rect.size)
 	scene_input.position = main_rect.position
 	scene_input.size = main_rect.size
-	header_panel.position = Vector2(0, 0)
-	header_panel.size = Vector2(width, 76)
+	header_stack.vertical = narrow
+	header_identity.visible = width >= 800
+	header_identity.custom_minimum_size.x = 150 if not narrow else 130
+	header_time_box.custom_minimum_size.x = 0
+	header_spacer.visible = narrow
+	header_panel.position = Vector2.ZERO
+	header_panel.size = Vector2(width, header_height)
 	header_panel.z_index = 25
-	header_identity.custom_minimum_size.x = 150
-	header_time_box.custom_minimum_size.x = 180
-	heading_panel.position = Vector2(112, 92)
-	heading_panel.size = Vector2(350 if compact_layout else 420, 70)
-	heading_panel.z_index = 10
-	nav_panel.position = Vector2(14, 92)
-	nav_panel.size = Vector2(86, 0)
-	var panel_width = 370.0 if compact_layout else 410.0
-	sidebar_panel.position = Vector2(width - panel_width - 16, 92)
-	sidebar_panel.size = Vector2(panel_width, height - 140)
-	sidebar.custom_minimum_size.x = panel_width - 52
+	heading_panel.hide()
+	var navigation_width = 72.0 if narrow else 86.0
+	nav_panel.position = Vector2(12, top)
+	nav_panel.size = Vector2(navigation_width, 0)
+	var left = navigation_width + 24.0
+	var panel_width = minf(410.0 if not compact_layout else 370.0, width - left - 12.0)
+	sidebar_panel.position = Vector2(width - panel_width - 12.0, top)
+	sidebar_panel.size = Vector2(panel_width, maxf(1, bottom - top))
+	sidebar.custom_minimum_size.x = 0
 	sidebar_panel.visible = sidebar_visible
 	footer_panel.position = Vector2(0, height - 34)
 	footer_panel.size = Vector2(width, 34)
-	footer_panel.visible = true
 	var foot_style = footer_panel.get_theme_stylebox("panel") as StyleBoxFlat
 	foot_style.content_margin_top = 6
 	foot_style.content_margin_bottom = 6
-	build_tray.visible = mode == "city" and city_tab == "construction" and construction_tab == "plan" and not market_open and sim.owned(city_id)
-	build_tray.position = Vector2(112, height - 232)
-	build_tray.size = Vector2(width - (panel_width if sidebar_visible else 0.0) - 144, 182)
+	var construction_open = mode == "city" and city_tab == "construction" and construction_tab == "plan" and not market_open and sim.owned(city_id)
+	var overlay_tray = narrow and sidebar_visible and construction_open
+	var tray_height = 168.0 if height < 760 else 182.0
+	build_tray.visible = construction_open
+	build_tray.position = Vector2(left, bottom - tray_height)
+	var tray_right = width - 12.0 if narrow or not sidebar_visible else sidebar_panel.position.x - 12.0
+	build_tray.size = Vector2(maxf(1, tray_right - left), tray_height)
+	if overlay_tray:
+		sidebar_panel.size.y = maxf(1, bottom - top - tray_height - 10.0)
+	fit_game_windows()
+
+
+func fit_game_windows() -> void:
+	var available = Vector2i(root_ui.size) - Vector2i(32, 48)
+	for window in [save_window, event_window, demolish_dialog, delete_slot_dialog]:
+		if not is_instance_valid(window):
+			continue
+		var preferred = Vector2i(760, 610) if window == save_window else Vector2i(620, 430)
+		if window == demolish_dialog or window == delete_slot_dialog:
+			preferred = Vector2i(460, 220)
+		window.min_size = Vector2i(mini(440, available.x), mini(200 if window is ConfirmationDialog else 300, available.y))
+		window.size = Vector2i(mini(preferred.x, available.x), mini(preferred.y, available.y))
+		if window.visible:
+			window.position = get_window().position + (Vector2i(root_ui.size) - window.size) / 2
+
 
 
 func on_root_resized() -> void:
-	var previous = compact_layout
+	if drawer_tween and drawer_tween.is_valid():
+		drawer_tween.kill()
+	if is_instance_valid(sidebar_panel):
+		sidebar_panel.modulate.a = 1.0
 	layout_interface()
-	if previous != compact_layout and is_instance_valid(footer):
-		footer_actions()
+	if is_instance_valid(sidebar):
+		refresh_sidebar()
+	if is_instance_valid(battle_result_overlay):
+		dismiss_battle_result()
+		show_battle_result(active_battle)
 
 
 func toggle_sidebar() -> void:
@@ -431,7 +489,7 @@ func open_save_manager() -> void:
 		save_window.add_child(margin)
 		var content = column(margin, 12)
 		label(content, "王国存档", 24, Color("#efdfb9"))
-		label(content, "最多 8 个本机存档。自动保存会写入当前槽位。", 12, Color("#a9b8ad"))
+		label(content, "最多 8 个本机存档。自动保存会写入当前槽位。", 12, Color("#a9b8ad"), true)
 		var scroll = ScrollContainer.new()
 		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -444,6 +502,7 @@ func open_save_manager() -> void:
 		delete_slot_dialog.confirmed.connect(confirm_delete_slot)
 		save_window.add_child(delete_slot_dialog)
 	refresh_save_manager()
+	fit_game_windows()
 	save_window.popup_centered()
 
 
@@ -507,6 +566,7 @@ func load_slot_from_ui(slot: int) -> void:
 func request_delete_slot(slot: int) -> void:
 	pending_delete_slot = slot
 	delete_slot_dialog.dialog_text = "确定删除 %d 号存档吗？此操作无法撤销。" % slot
+	fit_game_windows()
 	delete_slot_dialog.popup_centered()
 
 
@@ -527,6 +587,7 @@ func request_demolish(lot_id: int) -> void:
 	pending_demolish_lot = lot_id
 	var lot: Dictionary = sim.state["cities"][city_id]["lots"][lot_id]
 	demolish_dialog.dialog_text = "确定拆除%s吗？建筑将变为空地，并回收约 35%% 的木材、铁矿和金币。" % Simulation.BUILDINGS[lot["type"]]["name"]
+	fit_game_windows()
 	demolish_dialog.popup_centered()
 
 
@@ -605,7 +666,7 @@ func refresh_navigation() -> void:
 		var current_section = (world_tab if sidebar_visible else "realm") if mode == "world" else city_tab
 		var active = (item[0] == "market" and market_open and sidebar_visible) or (not market_open and item[0] == current_section)
 		var nav = button(nav_body, item[1], navigate.bind(item[0]), active)
-		nav.custom_minimum_size = Vector2(48, 62)
+		nav.custom_minimum_size = Vector2(48, 48 if root_ui.size.y < 740 else 62)
 		nav.text = ""
 		var nav_content = VBoxContainer.new()
 		nav_content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -638,7 +699,7 @@ func refresh_build_tray() -> void:
 		category.custom_minimum_size = Vector2(60, 32)
 	var scroll = ScrollContainer.new()
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.custom_minimum_size.y = 112
+	scroll.custom_minimum_size.y = 96
 	build_tray_body.add_child(scroll)
 	var cards = row(scroll, 8)
 	var groups = {"living": ["hall", "housing", "village", "market"], "industry": ["farm", "lumber", "mine"], "military": ["barracks", "walls", "shipyard"]}
@@ -1004,7 +1065,9 @@ func show_tutorial() -> void:
 	var dialog = AcceptDialog.new()
 	dialog.title = "王国经营指引"
 	dialog.dialog_text = "先在城池建设中完成伐木场、农田和矿场，形成稳定资源产出。\n\n军队每支部队都会消耗粮草。攻打外国前，先把军队调到边境城池，再分段行军。\n\n骑兵适合冲击弓兵和投石车，重矛兵擅长反制骑兵，投石车对城防有效。\n\n市场可补足短缺资源，使团可以改善与其他国家的关系。顶部王国目标会提供阶段性奖励。"
-	dialog.min_size = Vector2i(560, 300)
+	dialog.min_size = Vector2i(mini(440, int(root_ui.size.x) - 32), 260)
+	dialog.size = Vector2i(mini(560, int(root_ui.size.x) - 32), mini(360, int(root_ui.size.y) - 48))
+	dialog.get_label().autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	root_ui.add_child(dialog)
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
@@ -1196,7 +1259,8 @@ func stat_line(parent: Node, title: String, value: String, tint: Color = Color("
 	line.custom_minimum_size.y = 32
 	var name = label(line, title, 14, Color("#b5c3d0"))
 	name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	label(line, value, 16, tint)
+	var amount = label(line, value, 16, tint)
+	amount.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	var divider = HSeparator.new()
 	divider.modulate = Color("#46515c80")
 	divider.add_theme_constant_override("separation", 1)
@@ -1538,7 +1602,7 @@ func unit_card(parent: Node, type: String) -> HBoxContainer:
 	picture.texture = load("res://assets/ui/units/" + type + ".png")
 	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	picture.custom_minimum_size = Vector2(84, 70)
+	picture.custom_minimum_size = Vector2(64 if compact_layout else 84, 70)
 	line.add_child(picture)
 	return line
 
@@ -1883,7 +1947,7 @@ func show_battle_result(battle: Dictionary) -> void:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	battle_result_overlay.add_child(center)
 	var card = PanelContainer.new()
-	card.custom_minimum_size = Vector2(700, 500)
+	card.custom_minimum_size = Vector2(minf(700, root_ui.size.x - 32), 0)
 	var card_style = StyleBoxFlat.new()
 	card_style.bg_color = Color("#17232e")
 	card_style.border_color = Color("#d1ad68")
@@ -1899,18 +1963,23 @@ func show_battle_result(battle: Dictionary) -> void:
 	margin.add_theme_constant_override("margin_top", 30)
 	margin.add_theme_constant_override("margin_bottom", 28)
 	card.add_child(margin)
-	var body = column(margin, 14)
+	var result_layout = column(margin, 14)
+	var result_scroll = ScrollContainer.new()
+	result_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	result_scroll.custom_minimum_size = Vector2(0, minf(460, root_ui.size.y - 180))
+	result_layout.add_child(result_scroll)
+	var body = column(result_scroll, 14)
 	var target: Dictionary = sim.state["cities"][int(battle["target"])]
 	var won = bool(battle["won"])
 	var title = label(body, ("守城胜利" if won else "城池失守") if battle.get("ai_enemy", false) else ("战斗胜利" if won else "远征失败"), 32, Color("#e8d18f") if won else Color("#e2a18e"))
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var result_description = ("%s 击退了敌军，城池仍由本国控制" if won else "%s 已被敌军占领") if battle.get("ai_enemy", false) else ("%s 已纳入灰松王国版图" if won else "部队未能突破 %s 的防线")
-	var subtitle = label(body, result_description % target["name"], 16, Color("#d5e0d2"))
+	var subtitle = label(body, result_description % target["name"], 16, Color("#d5e0d2"), true)
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var divider = HSeparator.new()
 	divider.add_theme_constant_override("separation", 10)
 	body.add_child(divider)
-	var result_row = row(body, 12)
+	var result_row = column(body, 8) if root_ui.size.x < 800 else row(body, 12)
 	var stage_text = "海上交锋 · 登陆战" if battle.get("stage", "land") == "sea" else "城下攻防战"
 	result_card(result_row, "战场", stage_text, target["name"])
 	var player_ratio = clampf(float(battle.get("player_hp", 0)) / maxf(1.0, float(battle.get("player_max", 1))), 0.0, 1.0)
@@ -1924,7 +1993,7 @@ func show_battle_result(battle: Dictionary) -> void:
 	label(body, supply_text, 13, Color("#e6ad8d") if "断粮" in supply_text else Color("#9fc7ae"), true)
 	var note = "返回地图查看本次防守后的版图与驻军。" if battle.get("ai_enemy", false) else ("城池现在可以进入建设与驻军管理。" if won else "返回地图查看部队的撤退或损失情况。")
 	label(body, note, 13, Color("#aabbb1"), true)
-	var actions = row(body, 12)
+	var actions = row(result_layout, 12)
 	var return_button = button(actions, "返回世界地图", show_world, true)
 	return_button.custom_minimum_size.y = 48
 	if won:
@@ -2063,6 +2132,7 @@ func show_next_event() -> void:
 		action.tooltip_text = str(choice["detail"])
 		label(choices, str(choice["detail"]), 14, Color("#aab9c7"), true)
 	event_error_label = label(body, "", 14, Color("#ed9e89"), true)
+	fit_game_windows()
 	event_window.popup_centered()
 
 
@@ -2232,7 +2302,8 @@ func content_group(parent: Node, title: String, detail: String = "") -> VBoxCont
 	var heading_label = label(heading, title, 15, Color("#d8c395"))
 	heading_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if not detail.is_empty():
-		label(heading, detail, 12, Color("#a3b2c0"))
+		var detail_label = label(heading, detail, 12, Color("#a3b2c0"))
+		detail_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	var divider = HSeparator.new()
 	divider.modulate = Color("#58677790")
 	group.add_child(divider)
