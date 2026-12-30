@@ -73,6 +73,8 @@ static func radius(type: String) -> float:
 	return (
 		{
 			"hall": 4.8,
+			"chapel": 4.5, "tavern": 5.0, "smithy": 4.5, "windmill": 4.8,
+			"watermill": 4.5, "archery": 5.5, "watchtower": 3.8, "granary": 4.8,
 			"housing": 5.8,
 			"village": 7.8,
 			"farm": 7.0,
@@ -178,7 +180,10 @@ static func placement_error(
 		return "建筑占地压到城墙，请移到内城或外城的空地。"
 	if bank < 1.0:
 		return "建筑需要放在陆地上。"
-	if type == "shipyard":
+	if type == "watermill":
+		if not city.get("river_access", false) or absf(point.x - river_center(point.y)) - 6.0 > 8.0:
+			return "水磨坊需要建在大河岸边。"
+	elif type == "shipyard":
 		if not city.get("coastal", false) and not city.get("river_access", false):
 			return "港口只能建在海岸或可通航的大河岸边。"
 		if bank > 7.0:

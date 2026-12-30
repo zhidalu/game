@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Development = preload("res://scripts/city_development.gd")
 const Court = preload("res://scripts/court_system.gd")
 const Land = preload("res://scripts/settlement_land.gd")
 const WORLD = preload("res://scripts/world_data.gd").DATA
@@ -29,6 +30,14 @@ const GENERAL_TEMPLATES = [
 	{"name": "德里克·疾风", "trait": "突袭", "bonus": "骑兵冲锋更强"}
 ]
 const BUILDINGS = {
+	"chapel": Development.BUILDINGS["chapel"],
+	"tavern": Development.BUILDINGS["tavern"],
+	"smithy": Development.BUILDINGS["smithy"],
+	"windmill": Development.BUILDINGS["windmill"],
+	"watermill": Development.BUILDINGS["watermill"],
+	"archery": Development.BUILDINGS["archery"],
+	"watchtower": Development.BUILDINGS["watchtower"],
+	"granary": Development.BUILDINGS["granary"],
 	"hall":
 	{"name": "议政厅", "gold": 90, "wood": 55, "iron": 18, "seconds": 28.0, "role": "提高税收与建设上限"},
 	"housing":
@@ -214,8 +223,8 @@ func initial_state() -> Dictionary:
 						city["specialization"] = city_specialization(city)
 					if not city.has("general"):
 						city["general"] = {}
-				return Court.prepare(saved_state)
-	return Court.prepare(generate_initial_state())
+				return prepare_development(Court.prepare(saved_state))
+	return prepare_development(Court.prepare(generate_initial_state()))
 
 
 func generate_initial_state() -> Dictionary:
@@ -256,6 +265,7 @@ func generate_initial_state() -> Dictionary:
 		diversify_city(city, i)
 		Land.prepare(city)
 		Land.prepare_forest(city)
+		Development.enrich(city, i, str(WORLD["regions"][i]["owner"]))
 		cities.append(city)
 	return {
 		"version": 3,
@@ -518,7 +528,7 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 				)
 			existing["city_profile_v7"] = true
 		for key in defaults["cities"][i]:
-			if not parsed["cities"][i].has(key) and key != "cleared_trees":
+			if not parsed["cities"][i].has(key) and key not in ["cleared_trees", "urban_profile_v1"]:
 				parsed["cities"][i][key] = defaults["cities"][i][key]
 		Land.prepare(parsed["cities"][i])
 		Land.prepare_forest(parsed["cities"][i])
@@ -547,7 +557,13 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		order["battle_days_charged"] = int(order.get("battle_days_charged", 0))
 		order["returning"] = bool(order.get("returning", false))
 		order["return_days_charged"] = int(order.get("return_days_charged", 0))
-	return Court.prepare(parsed)
+	return prepare_development(Court.prepare(parsed))
+
+
+func prepare_development(data: Dictionary) -> Dictionary:
+	for i in range(data["cities"].size()):
+		Development.enrich(data["cities"][i], i, str(WORLD["regions"][i]["owner"]))
+	return data
 
 
 func normalize_capitals(cities: Array) -> void:
@@ -988,6 +1004,7 @@ func city_income(city_id: int) -> Dictionary:
 		garrison_food = ceili(float(garrison_food) * 1.2)
 	result["food"] = int(result["food"] * float(city["bonus"][1])) - garrison_food
 	result["iron"] = int(result["iron"] * float(city["bonus"][2]))
+	result = Development.income(self, city_id, result)
 	if state.has("court"):
 		result = Court.income(self, city_id, result)
 	if str(state.get("policy", "")) == "garrison":
@@ -1036,7 +1053,7 @@ func recruit(city_id: int, type: String) -> String:
 	pay(data)
 	city["population"] -= 10
 	var duration = float(data.get("seconds", 12.0)) * maxf(.55, 1.0 - building_level(city_id, "barracks") * .1)
-	duration /= Court.speed(self, city_id, true)
+	duration /= Court.speed(self, city_id, true) * (1.0 + Development.total_level(self, city_id, "smithy") * .04 + (Development.total_level(self, city_id, "archery") * .15 if type == "archer" else 0.0))
 	city["jobs"].append({"kind": "unit", "type": type, "remaining": duration, "duration": duration})
 	log_event("%s正在训练%s。" % [city["name"], data["name"]])
 	save()
@@ -1348,7 +1365,7 @@ func arrive(order: Dictionary) -> void:
 		var defending = bool(order.get("ai_enemy", false))
 		var player_power = power(city["units"]) if defending else power(order["units"])
 		var enemy_power = power(order["units"]) if defending else power(city["units"])
-		var wall_bonus = 1 + building_level(target, "walls") * .15
+		var wall_bonus = Development.defense(self, target)
 		var player_health = player_power * 5 * (wall_bonus if defending else 1.0)
 		var enemy_health = enemy_power * 5 * (1.0 if defending else wall_bonus)
 		state["battles"].append(
@@ -1557,7 +1574,8 @@ func advance_day() -> void:
 				daily_income[resource] += int(income[resource])
 			daily_tax += int(income["tax"])
 			var local_tax_rate = mini(tax_rate, int(Court.config(self, i)["tax_limit"]))
-			var population_growth = maxi(0, 12 - maxi(0, local_tax_rate - 20))
+			var population_growth = maxi(0, 12 - maxi(0, local_tax_rate - 20)) + Development.total_level(self, i, "tavern") * 2
+			city["loyalty"] = mini(100, int(city["loyalty"]) + mini(2, Development.total_level(self, i, "chapel")))
 			if policy == "relief":
 				population_growth += 5
 			elif policy == "settlement" and int(state["resources"]["food"]) >= 4:

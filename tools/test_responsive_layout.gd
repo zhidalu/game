@@ -28,6 +28,7 @@ func check_layout(context: String) -> void:
 		check_horizontal(game.sidebar, game.sidebar_scroll.get_global_rect(), context)
 	check(game.header_panel.get_global_rect().grow(1).encloses(game.header_primary.get_global_rect()), context + " header resources overflow")
 	check(game.header_panel.get_global_rect().grow(1).encloses(game.header_secondary.get_global_rect()), context + " header actions overflow")
+	check(game.date_label.size.x >= 150, context + " date label squeezed")
 	if game.build_tray.visible and game.sidebar_visible:
 		check(not game.sidebar_panel.get_global_rect().intersects(game.build_tray.get_global_rect()), context + " build tray overlaps drawer")
 	if game.sidebar_actions.visible:
@@ -152,6 +153,20 @@ func run_checks() -> void:
 	await settle()
 	check(game.save_list.get_child_count() == 8, "Save manager must show eight slots")
 	game.save_window.hide()
+	game.open_city(int(Controller.Simulation.WORLD["start"]))
+	game.navigate("overview")
+	game.overview_tab = "governance"
+	game.refresh_sidebar()
+	await settle()
+	var fields = game.sidebar.find_children("*", "SpinBox", true, false)
+	if not fields.is_empty():
+		var field: SpinBox = fields[0]
+		var original = field.value
+		field.value = minf(field.max_value, original + field.step)
+		var edited = field.value
+		game.on_root_resized()
+		await settle()
+		check(is_instance_valid(field) and field.is_inside_tree() and field.value == edited, "Resize must preserve unsaved form edits")
 	game.active_battle = {"stage":"land", "over":false, "order_id":-1, "tactic":"guard", "player_hp":100, "player_max":100, "enemy_hp":100, "enemy_max":100}
 	game.mode = "battle"
 	game.refresh_sidebar()

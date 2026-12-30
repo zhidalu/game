@@ -194,8 +194,11 @@ func build_lot(root: Node3D, lot: Dictionary) -> void:
 			residential_district(root, level, true, variant)
 		"hall":
 			scene.model(
-				root, "kaykit-medieval/building_castle_blue.gltf", Vector3.ZERO, 1.65 + level * .12
+				root, "kaykit-medieval/building_castle_blue.gltf", local_ground(root, Vector3(0, 0, -.6)), 1.9 + level * .16
 			)
+			district_lane(root, Vector3(0, 0, 1), Vector3(0, 0, 4), 2.2)
+			for side in [-1, 1]:
+				scene.model(root, "castle-kit/flag.glb", local_ground(root, Vector3(side * 2.9, 0, 2.5)), 1.4)
 		"market":
 			scene.model(
 				root,
@@ -279,6 +282,40 @@ func build_lot(root: Node3D, lot: Dictionary) -> void:
 			scene.tower(root, Vector3(-1.7, 0, 0), level, 1.3)
 			scene.tower(root, Vector3(1.7, 0, 0), level, 1.3)
 			house(root, Vector3(0, 0, 1.4), 1, 1.1, 2)
+		"chapel", "tavern", "smithy", "windmill", "watermill", "archery", "watchtower", "granary":
+			special_district(root, type, level)
+
+
+func special_district(root: Node3D, type: String, level: int) -> void:
+	var models = {
+		"chapel": ["church", 3.5], "tavern": ["tavern", 3.2],
+		"smithy": ["blacksmith", 3.4], "windmill": ["windmill", 3.3],
+		"watermill": ["watermill", 3.6], "archery": ["archeryrange", 3.7],
+		"watchtower": ["tower_catapult" if level >= 3 else ("tower_B" if level == 2 else "tower_A"), 2.9],
+		"granary": ["home_B", 3.3]
+	}
+	var definition = models[type]
+	scene.model(root, "kaykit-medieval/building_%s_blue.gltf" % definition[0], local_ground(root, Vector3(0, 0, -1)), float(definition[1]) * (1.0 + (level - 1) * .045))
+	district_lane(root, Vector3(0, 0, 0), Vector3(0, 0, 4), 1.5)
+	match type:
+		"chapel":
+			for side in [-1, 1]:
+				scene.model(root, "nature-kit/flower_purpleA.glb", local_ground(root, Vector3(side * 2.5, 0, 2)), 1.1)
+		"tavern":
+			scene.model(root, "fantasy-town-kit/stall-green.glb", local_ground(root, Vector3(-2.7, 0, 2.2)), 1.15)
+			scene.model(root, "fantasy-town-kit/cart.glb", local_ground(root, Vector3(2.8, 0, 1.8)), 1.0)
+		"smithy", "granary", "watermill", "windmill":
+			for i in range(3 + level):
+				var point = Vector3(-2.4 + (i % 3) * .85, 0, 2.1 + (i / 3) * .85)
+				scene.model(root, "pirate-kit/barrel.glb", local_ground(root, point), .5)
+			scene.model(root, "fantasy-town-kit/cart.glb", local_ground(root, Vector3(2.6, 0, 2)), 1.0)
+		"archery":
+			fence(root, Vector3(-4, 0, 3.6), Vector3(-1, 0, 3.6))
+			fence(root, Vector3(1, 0, 3.6), Vector3(4, 0, 3.6))
+		"watchtower":
+			scene.model(root, "castle-kit/flag.glb", local_ground(root, Vector3(2.2, 0, 1)), 1.7)
+	if level >= 2 and type in ["tavern", "smithy", "granary"]:
+		district_house(root, Vector3(2.5, 0, -1.8), 1, .5, 1, PI * .5)
 
 
 func foliage(parent: Node3D) -> void:

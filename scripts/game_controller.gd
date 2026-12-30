@@ -278,6 +278,7 @@ func make_interface() -> void:
 	header_time_box = row(header_secondary, 8)
 	var time_box = header_time_box
 	date_label = label(time_box, "", 11, Color("#d7d5c5"))
+	date_label.custom_minimum_size.x = 158
 	var save_button = button(time_box, "存档管理", save_game)
 	save_button.custom_minimum_size = Vector2(92, 28)
 	heading_panel = panel(root_ui, Rect2(24, 94, 520, 68), Color("#132326cc"))
@@ -375,7 +376,9 @@ func layout_interface() -> void:
 	header_identity.visible = width >= 800
 	header_identity.custom_minimum_size.x = 150 if not narrow else 130
 	header_time_box.custom_minimum_size.x = 0
-	header_spacer.visible = narrow
+	header_spacer.visible = true
+	header_secondary.size_flags_horizontal = Control.SIZE_EXPAND_FILL if narrow else Control.SIZE_SHRINK_END
+	header_time_box.size_flags_horizontal = Control.SIZE_SHRINK_END
 	header_panel.position = Vector2.ZERO
 	header_panel.size = Vector2(width, header_height)
 	header_panel.z_index = 25
@@ -427,8 +430,7 @@ func on_root_resized() -> void:
 	if is_instance_valid(sidebar_panel):
 		sidebar_panel.modulate.a = 1.0
 	layout_interface()
-	if is_instance_valid(sidebar):
-		refresh_sidebar()
+	# Containers reflow existing controls, preserving unfinished form edits.
 	if is_instance_valid(battle_result_overlay):
 		dismiss_battle_result()
 		show_battle_result(active_battle)
@@ -712,7 +714,7 @@ func refresh_build_tray() -> void:
 	scroll.custom_minimum_size.y = 96
 	build_tray_body.add_child(scroll)
 	var cards = row(scroll, 8)
-	var groups = {"living": ["hall", "housing", "village", "market"], "industry": ["farm", "lumber", "mine"], "military": ["barracks", "walls", "shipyard"]}
+	var groups = Simulation.Development.CATEGORIES
 	for type in Simulation.BUILDINGS:
 		if build_category != "all" and type not in groups[build_category]:
 			continue
@@ -956,11 +958,7 @@ func information_card(parent: Node, title: String, main: String, detail: String,
 
 func set_build_category(category: String) -> void:
 	build_category = category
-	var groups = {
-		"living": ["hall", "housing", "village", "market"],
-		"industry": ["farm", "lumber", "mine"],
-		"military": ["barracks", "walls", "shipyard"]
-	}
+	var groups = Simulation.Development.CATEGORIES
 	if category != "all" and selected_building_type not in groups[category]:
 		selected_building_type = ""
 	refresh_sidebar()
@@ -1421,6 +1419,8 @@ func show_building_details(type: String) -> void:
 
 
 func building_effect_text(type: String, level: int) -> String:
+	if Simulation.Development.BUILDINGS.has(type):
+		return Simulation.Development.effect(type, level)
 	var city: Dictionary = sim.state["cities"][city_id]
 	var gold_bonus = float(city["bonus"][0])
 	var food_bonus = float(city["bonus"][1])
@@ -1466,12 +1466,15 @@ func building_details(type: String, city: Dictionary) -> void:
 		note(expense, "红色资源不足，可在贸易中购入。", true)
 	var placement = content_group(sidebar, "选址条件")
 	var locked = type == "shipyard" and not (city["coastal"] or city.get("river_access", false))
-	if type == "shipyard":
+	locked = locked or (type == "watermill" and not city.get("river_access", false))
+	if type == "watermill":
+		note(placement, "仅可在大河的陆地岸边建设，海岸不能替代河岸。请先清理林地。")
+	elif type == "shipyard":
 		note(placement, "紧贴海岸或通航大河岸边，保留船只出入水面的空间。")
 	else:
 		note(placement, "先清理林地，选择平缓空地，并避开道路、城墙与其他功能区。")
 	if locked:
-		note(placement, "本城没有可用港口岸线。", true)
+		note(placement, "本城没有可用河岸。" if type == "watermill" else "本城没有可用港口岸线。", true)
 	var action = button(sidebar_actions, "选择位置建设", start_placement.bind(type), true)
 	action.disabled = locked or not sim.affordable(cost)
 

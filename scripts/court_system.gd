@@ -560,7 +560,11 @@ static func complete_project(sim, project: Dictionary) -> void:
 		report(sim, "水利工程竣工", "本城水利达到%d级，农田增产、防洪能力提高。" % int(settings["waterworks"]), city_id)
 	elif kind == "flood":
 		var person = governor(sim, city_id)
-		var protection = int(settings["waterworks"]) * 15 + int(person.get("government", 0)) / 4
+		var granary_level = 0
+		for lot in city["lots"]:
+			if lot["type"] == "granary":
+				granary_level += int(lot["level"])
+		var protection = granary_level * 8 + int(settings["waterworks"]) * 15 + int(person.get("government", 0)) / 4
 		protection += 25 if "irrigation" in sim.state["court"]["reforms"] else 0
 		protection += 20 if person.get("specialty", "") == "善治水" else 0
 		protection += 55 if project["choice"] == "reinforce" else 0
