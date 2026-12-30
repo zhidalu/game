@@ -71,6 +71,10 @@ func run_checks() -> void:
     # Check actual invasion creation, supply accounting, battle progression and completion.
     sim.state = sim.initial_state()
     sim.state["day"] = 14
+    # Guarantee a credible invasion under the new strength/personality decision rules.
+    for city in sim.state["cities"]:
+        if city["owner"] != "player":
+            sim.add_unit(city["units"], "shield", 1, 24)
     sim.ai_war_tick()
     var invaders: Array = sim.state["orders"].filter(func(order): return order.get("ai_enemy", false))
     check(not invaders.is_empty(), "An invasion must be created at a reachable land border")

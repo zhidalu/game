@@ -88,11 +88,22 @@ func run_checks() -> void:
 			await settle()
 			check_layout(str(resolution) + tab)
 		game.navigate("realm")
-		for tab in ["overview", "objectives"]:
+		for tab in ["overview", "objectives", "court", "reports"]:
 			game.set_panel_tab(tab, "realm")
 			await settle()
 			check_layout(str(resolution) + "realm/" + tab)
+		game.set_panel_tab("court", "realm")
+		for tab in ["officials", "ruler", "chronicle"]:
+			game.court_tab = tab
+			game.refresh_sidebar()
+			await settle()
+			check_layout(str(resolution) + "court/" + tab)
 		game.open_city(int(Controller.Simulation.WORLD["start"]))
+		game.overview_tab = "governance"
+		game.navigate("overview")
+		await settle()
+		check_layout(str(resolution) + "governance")
+		game.overview_tab = "summary"
 		game.navigate("army")
 		for tab in ["garrison", "recruit", "general"]:
 			game.set_panel_tab(tab, "army")

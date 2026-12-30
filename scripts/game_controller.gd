@@ -1,6 +1,13 @@
 extends Node3D
 
 const Simulation = preload("res://scripts/kingdom_sim.gd")
+const CourtUI = preload("res://scripts/court_ui.gd")
+var court_tab = "officials"
+var court_official = 0
+var court_post = "finance"
+var overview_tab = "summary"
+var abdication_dialog: ConfirmationDialog
+var game_paused = false
 const RealmMap = preload("res://scripts/realm_map.gd")
 const Settlement = preload("res://scripts/settlement_scene.gd")
 var sim: RefCounted
@@ -150,6 +157,7 @@ func label(
 	value.add_theme_font_size_override("font_size", size)
 	value.add_theme_color_override("font_color", color)
 	if wrap:
+		value.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 		value.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	parent.add_child(value)
@@ -400,11 +408,11 @@ func layout_interface() -> void:
 
 func fit_game_windows() -> void:
 	var available = Vector2i(root_ui.size) - Vector2i(32, 48)
-	for window in [save_window, event_window, demolish_dialog, delete_slot_dialog]:
+	for window in [save_window, event_window, demolish_dialog, delete_slot_dialog, abdication_dialog]:
 		if not is_instance_valid(window):
 			continue
 		var preferred = Vector2i(760, 610) if window == save_window else Vector2i(620, 430)
-		if window == demolish_dialog or window == delete_slot_dialog:
+		if window is ConfirmationDialog:
 			preferred = Vector2i(460, 220)
 		window.min_size = Vector2i(mini(440, available.x), mini(200 if window is ConfirmationDialog else 300, available.y))
 		window.size = Vector2i(mini(preferred.x, available.x), mini(preferred.y, available.y))
@@ -617,6 +625,8 @@ func message(text: String) -> void:
 
 func footer_actions() -> void:
 	clear(header_actions)
+	var pause_button = button(header_actions, "继续" if game_paused else "暂停", toggle_game_pause)
+	pause_button.custom_minimum_size = Vector2(52, 42)
 	if mode == "city" and sim.owned(city_id):
 		var move_button = button(header_actions, "出征调兵", begin_route, true)
 		move_button.custom_minimum_size = Vector2(100, 42)
@@ -876,7 +886,8 @@ func refresh_sidebar() -> void:
 	var heading = row(sidebar_header, 8)
 	var text = column(heading, 4)
 	label(text, title, 22, Color("#f0e5cf"))
-	label(text, subtitle, 13, Color("#a8b7c5"), true)
+	if root_ui.size.y >= 680 or city_tab != "construction":
+		label(text, subtitle, 13, Color("#a8b7c5"), true)
 	var close_button = button(heading, "×", toggle_sidebar)
 	close_button.size_flags_horizontal = Control.SIZE_SHRINK_END
 	close_button.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
@@ -965,7 +976,13 @@ func set_tab(tab: String) -> void:
 
 func world_sidebar() -> void:
 	if world_tab == "realm":
-		panel_tabs(sidebar_header, [["overview", "国力"], ["objectives", "目标"]], realm_tab, set_panel_tab.bind("realm"))
+		panel_tabs(sidebar_header, [["overview", "国力"], ["objectives", "目标"], ["court", "朝廷"], ["reports", "奏报"]], realm_tab, set_panel_tab.bind("realm"))
+		if realm_tab == "court":
+			CourtUI.court(self)
+			return
+		if realm_tab == "reports":
+			CourtUI.reports(self)
+			return
 		if realm_tab == "overview":
 			var territory = 0
 			var population = 0
@@ -1010,6 +1027,7 @@ func world_sidebar() -> void:
 			note(body, policy["detail"])
 			var action = button(body, "当前政令" if active else "颁布政令", set_policy.bind(policy_id), not active)
 			action.disabled = active
+		CourtUI.reforms(self)
 	elif world_tab == "diplomacy":
 		if diplomacy_nation.is_empty():
 			diplomacy_nation = Simulation.WORLD["factions"][1]["id"]
@@ -1030,6 +1048,7 @@ func world_sidebar() -> void:
 		note(trade, "关系达到 20 后，可花费 140 金币签约，获得每日商路收入。")
 		var treaty = button(trade, "商约已生效" if pact else "签订商约", establish_trade_pact.bind(diplomacy_nation), not pact)
 		treaty.disabled = pact or score < 20 or int(sim.state["resources"]["gold"]) < 140
+		CourtUI.diplomacy(self)
 	else:
 		var orders = content_group(sidebar, "行军命令", "%d 支" % sim.state["orders"].size())
 		if sim.state["orders"].is_empty():
@@ -1268,6 +1287,10 @@ func stat_line(parent: Node, title: String, value: String, tint: Color = Color("
 
 
 func overview_sidebar() -> void:
+	panel_tabs(sidebar_header, [["summary", "总览"], ["governance", "治理"]], overview_tab, func(tab): overview_tab = tab; refresh_sidebar())
+	if overview_tab == "governance":
+		CourtUI.governance(self)
+		return
 	var city: Dictionary = sim.state["cities"][city_id]
 	var inner = 0
 	var outer = 0
@@ -2152,6 +2175,8 @@ func resolve_event_choice(event_id: String, choice_id: String) -> void:
 func _process(delta: float) -> void:
 	if sim == null:
 		return
+	if game_paused or (is_instance_valid(abdication_dialog) and abdication_dialog.visible):
+		return
 	if is_instance_valid(event_window) or is_instance_valid(battle_result_overlay):
 		return
 	if is_instance_valid(save_window) and save_window.visible:
@@ -2376,3 +2401,22 @@ func nation_selector(parent: Node, selected: String, callback: Callable) -> void
 		if faction["id"] == selected:
 			selector.select(index)
 	selector.item_selected.connect(callback.bind(selector))
+
+
+func toggle_game_pause() -> void:
+	game_paused = not game_paused
+	footer_actions()
+	message("世界已暂停。" if game_paused else "世界继续运行。")
+
+
+func confirm_abdication() -> void:
+	if not is_instance_valid(abdication_dialog):
+		abdication_dialog = ConfirmationDialog.new()
+		abdication_dialog.title = "安排禅位"
+		abdication_dialog.dialog_text = "确认由成年储君继位？新君将接管领地，声望减半，合法性影响民心与官员忠诚。"
+		abdication_dialog.get_label().autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		abdication_dialog.theme = root_ui.theme
+		root_ui.add_child(abdication_dialog)
+		abdication_dialog.confirmed.connect(func(): CourtUI.command(self, "abdicate"))
+	fit_game_windows()
+	abdication_dialog.popup_centered()

@@ -1,5 +1,6 @@
 extends RefCounted
 
+const Court = preload("res://scripts/court_system.gd")
 const Land = preload("res://scripts/settlement_land.gd")
 const WORLD = preload("res://scripts/world_data.gd").DATA
 const SAVE_PATH = "user://archipelago_v9.json"
@@ -18,7 +19,9 @@ const POLICIES = {
 	"development": {"name": "开垦令", "detail": "每日额外获得木材和粮食，建设速度更快"},
 	"military": {"name": "军备令", "detail": "军队战力提高，驻军粮草消耗增加"},
 	"trade": {"name": "商贸令", "detail": "商路和关税收入提高，居民税收略降"},
-	"relief": {"name": "赈济令", "detail": "人口与民心恢复更快，财政收入下降"}
+	"relief": {"name": "赈济令", "detail": "每日人口额外增长5、民心恢复1，国库支出8金"},
+	"settlement": {"name": "移民开垦令", "detail": "每日人口额外增长8，每座城消耗4粮、国库支出12金"},
+	"garrison": {"name": "军屯令", "detail": "驻军每日粮耗减少30%，每城金币收入减少5"}
 }
 const GENERAL_TEMPLATES = [
 	{"name": "艾文·石盾", "trait": "坚守", "bonus": "防守时减少损失"},
@@ -211,8 +214,8 @@ func initial_state() -> Dictionary:
 						city["specialization"] = city_specialization(city)
 					if not city.has("general"):
 						city["general"] = {}
-				return saved_state
-	return generate_initial_state()
+				return Court.prepare(saved_state)
+	return Court.prepare(generate_initial_state())
 
 
 func generate_initial_state() -> Dictionary:
@@ -388,6 +391,8 @@ func advance_market() -> void:
 	for nation_id in state.get("trade_routes", []):
 		if nation_id in trade["nations"] and state["cities"].any(func(city): return city["owner"] == nation_id):
 			var route_income = 12 + diplomacy_score(nation_id) / 10
+			if "naval" in state["court"]["reforms"]:
+				route_income += 6
 			state["resources"]["gold"] += int(route_income)
 			trade["last_revenue"] += int(route_income)
 
@@ -542,7 +547,7 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		order["battle_days_charged"] = int(order.get("battle_days_charged", 0))
 		order["returning"] = bool(order.get("returning", false))
 		order["return_days_charged"] = int(order.get("return_days_charged", 0))
-	return parsed
+	return Court.prepare(parsed)
 
 
 func normalize_capitals(cities: Array) -> void:
@@ -785,6 +790,7 @@ func set_policy(policy_id: String) -> String:
 	if str(state.get("policy", "development")) == policy_id:
 		return "当前已经执行该政策。"
 	state["policy"] = policy_id
+	Court.chronicle(self, "颁布" + str(POLICIES[policy_id]["name"]) + "。")
 	log_event("王国颁布%s。" % POLICIES[policy_id]["name"])
 	revision += 1
 	save()
@@ -885,6 +891,7 @@ func construct(city_id: int, lot_id: int, type: String) -> String:
 	if not affordable(cost):
 		return "国库资源不足。"
 	pay(cost)
+	cost["seconds"] = float(cost["seconds"]) / Court.speed(self, city_id)
 	city["jobs"].append(
 		{
 			"kind": "building",
@@ -940,6 +947,8 @@ func city_income(city_id: int) -> Dictionary:
 	var city: Dictionary = state["cities"][city_id]
 	var hall_level = building_level(city_id, "hall")
 	var tax_rate = int(state.get("tax", {}).get("rate", 20))
+	if state.has("court") and owned(city_id):
+		tax_rate = mini(tax_rate, int(Court.config(self, city_id)["tax_limit"]))
 	var tax_base = int(city["population"]) / 150 + hall_level * 5
 	tax_base += building_level(city_id, "village") * 3
 	var loyalty_factor = 0.5 + float(city.get("loyalty", 100)) / 200.0
@@ -979,6 +988,11 @@ func city_income(city_id: int) -> Dictionary:
 		garrison_food = ceili(float(garrison_food) * 1.2)
 	result["food"] = int(result["food"] * float(city["bonus"][1])) - garrison_food
 	result["iron"] = int(result["iron"] * float(city["bonus"][2]))
+	if state.has("court"):
+		result = Court.income(self, city_id, result)
+	if str(state.get("policy", "")) == "garrison":
+		result["food"] += floori(garrison_food * .3)
+		result["gold"] -= 5
 	return result
 
 
@@ -1022,6 +1036,7 @@ func recruit(city_id: int, type: String) -> String:
 	pay(data)
 	city["population"] -= 10
 	var duration = float(data.get("seconds", 12.0)) * maxf(.55, 1.0 - building_level(city_id, "barracks") * .1)
+	duration /= Court.speed(self, city_id, true)
 	city["jobs"].append({"kind": "unit", "type": type, "remaining": duration, "duration": duration})
 	log_event("%s正在训练%s。" % [city["name"], data["name"]])
 	save()
@@ -1089,6 +1104,8 @@ func route_plan(source: int, target: int) -> Dictionary:
 	var cities: Array = state["cities"]
 	if target < 0 or target >= cities.size():
 		return {"error": "目标城市不存在。"}
+	if cities[target]["owner"] != "player" and Court.protected_nation(self, str(cities[target]["owner"])):
+		return {"error": "该国受停战、共同防御或附庸条约保护，无法进攻。"}
 	var selected_edge: Dictionary = {}
 	var selected_length = INF
 	var sea_route_blocked = false
@@ -1122,6 +1139,8 @@ func route_plan(source: int, target: int) -> Dictionary:
 		path.reverse()
 	var sea = bool(route["sea"])
 	var duration = maxf(6.0, selected_length / (55.0 if sea else 35.0))
+	if not sea and "roads" in state["court"]["reforms"]:
+		duration *= .85
 	return {
 		"error": "",
 		"points": path,
@@ -1233,6 +1252,9 @@ func tick(delta: float) -> void:
 				job["wall_cleared"] = true
 				log_event(city["name"] + "的拓建墙线已完成开荒，开始修筑外围城墙。")
 			if float(job["remaining"]) <= 0:
+				if job.has("court_report"):
+					Court.close_report(self, int(job["court_report"]))
+					Court.report(self, "委任工程完成", city["name"] + "的委任工程或训练已经完成。", city_id)
 				match job["kind"]:
 					"building":
 						var lot: Dictionary = city["lots"][int(job["lot"])]
@@ -1251,6 +1273,7 @@ func tick(delta: float) -> void:
 					"ship":
 						city["fleet"][job["type"]] += 1
 				city["jobs"].remove_at(j)
+				revision += 1
 				log_event(
 					(
 						"%s的%s已完成。"
@@ -1396,14 +1419,14 @@ func battle_tick(battle: Dictionary, delta: float) -> bool:
 	elif bool(order.get("ai_enemy", false)):
 		var offense = {"guard": .9, "advance": 1.4, "flank": 1.15}.get(battle.get("tactic", "guard"), .9)
 		var defense = {"guard": .65, "advance": 1.2, "flank": .85}.get(battle.get("tactic", "guard"), .65)
-		battle["enemy_hp"] -= power(city["units"]) * offense * .8
+		battle["enemy_hp"] -= power(city["units"]) * offense * .8 * Court.army_bonus(self)
 		battle["player_hp"] -= power(order["units"]) * defense * .7
 		if float(battle["enemy_hp"]) <= 0 or float(battle["player_hp"]) <= 0:
 			finish_battle(battle, float(battle["player_hp"]) > 0)
 	else:
 		var offense = {"guard": .9, "advance": 1.4, "flank": 1.15}[battle["tactic"]]
 		var defense = {"guard": .65, "advance": 1.2, "flank": .85}[battle["tactic"]]
-		var attacking_power = power(order["units"])
+		var attacking_power = power(order["units"]) * Court.army_bonus(self)
 		for unit in order["units"]:
 			var contribution = power([unit])
 			for defender in city["units"]:
@@ -1424,6 +1447,7 @@ func battle_tick(battle: Dictionary, delta: float) -> bool:
 		var general: Dictionary = order.get("general", {})
 		if not general.is_empty():
 			attacking_power *= 1.08
+			attacking_power *= 1.0 + float(general.get("command", 0)) / 1000.0
 			if general.get("trait", "") == "远射" and order["units"].any(func(unit): return unit["type"] == "archer"):
 				attacking_power *= 1.08
 			if general.get("trait", "") == "突袭" and battle["tactic"] == "flank":
@@ -1444,6 +1468,8 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 	if order.is_empty():
 		return
 	var city: Dictionary = state["cities"][int(battle["target"])]
+	var enemy = str(order.get("owner", city["owner"]))
+	Court.battle_result(self, battle, enemy)
 	if not bool(order.get("ai_enemy", false)) and int(order.get("battle_days_charged", 0)) == 0:
 		consume_order_rations(order, unit_count(order["units"]))
 		order["battle_days_charged"] = 1
@@ -1530,14 +1556,18 @@ func advance_day() -> void:
 			for resource in daily_income:
 				daily_income[resource] += int(income[resource])
 			daily_tax += int(income["tax"])
-			var population_growth = maxi(0, 12 - maxi(0, tax_rate - 20))
+			var local_tax_rate = mini(tax_rate, int(Court.config(self, i)["tax_limit"]))
+			var population_growth = maxi(0, 12 - maxi(0, local_tax_rate - 20))
 			if policy == "relief":
 				population_growth += 5
+			elif policy == "settlement" and int(state["resources"]["food"]) >= 4:
+				population_growth += 8
+				state["resources"]["food"] -= 4
 			city["population"] = mini(population_capacity(i), int(city["population"]) + population_growth)
 			if policy == "relief":
 				city["loyalty"] = mini(100, int(city["loyalty"]) + 1)
-			if tax_rate > 25:
-				city["loyalty"] = maxi(0, int(city["loyalty"]) - ceili(float(tax_rate - 25) / 5.0))
+			if local_tax_rate > 25:
+				city["loyalty"] = maxi(0, int(city["loyalty"]) - ceili(float(local_tax_rate - 25) / 5.0))
 		else:
 			var target_strength = 12 if city["type"] == "capital" else 8
 			if building_level(i, "barracks") < (2 if city["type"] == "capital" else 1):
@@ -1559,6 +1589,8 @@ func advance_day() -> void:
 		state["resources"]["gold"] += 15
 	elif policy == "relief":
 		state["resources"]["gold"] = maxi(0, int(state["resources"]["gold"]) - 8)
+	elif policy == "settlement":
+		state["resources"]["gold"] = maxi(0, int(state["resources"]["gold"]) - 12)
 	var available_food = int(state["resources"]["food"]) + int(daily_income["food"])
 	if available_food < 0:
 		state["resources"]["food"] = 0
@@ -1568,6 +1600,7 @@ func advance_day() -> void:
 		log_event("国库粮食短缺%d，驻军城池民心各下降2。" % -available_food)
 	else:
 		state["resources"]["food"] = available_food
+	Court.daily(self)
 	state["tax"]["last_revenue"] = daily_tax
 	consume_field_rations()
 	advance_market()
@@ -1599,6 +1632,8 @@ func queue_event(event: Dictionary) -> void:
 
 func event_choice_supported(type: String, choice_id: String) -> bool:
 	var supported = {"harvest": ["store", "festival"], "disaster": ["relief", "ration", "repair", "wait"], "trade": ["welcome", "tax"], "invasion": ["mobilize", "watch"]}
+	supported["flood"] = ["reinforce", "evacuate", "wait"]
+	supported["audit"] = ["investigate", "dismiss"]
 	return choice_id in supported.get(type, [])
 
 
@@ -1614,6 +1649,14 @@ func resolve_event(event_id: String, choice_id: String) -> String:
 	if not event.get("choices", []).any(func(choice): return str(choice.get("id", "")) == choice_id):
 		return "无效的事件选择。"
 	var type = str(event.get("type", ""))
+	if type in ["flood", "audit"]:
+		var error = Court.resolve(self, event, choice_id)
+		if not error.is_empty():
+			return error
+		queue.erase(event)
+		revision += 1
+		save()
+		return ""
 	match type + ":" + choice_id:
 		"harvest:store": state["resources"]["food"] += 160
 		"harvest:festival":
@@ -1676,6 +1719,13 @@ func ai_war_tick() -> void:
 				continue
 			if bool(edge["route"]["sea"]):
 				continue
+			var attacker = str(state["cities"][int(source)]["owner"])
+			if Court.protected_nation(self, attacker):
+				continue
+			var attack_power = power(state["cities"][int(source)]["units"])
+			var defense_power = power(state["cities"][target]["units"])
+			if attack_power < defense_power * Court.aggression(self, attacker) * .6:
+				continue
 			invasion_route = edge
 			invasion_city = int(source)
 			invasion_source = target
@@ -1697,6 +1747,7 @@ func ai_war_tick() -> void:
 			var invasion_points: Array = invasion_route["route"]["points"].duplicate(true)
 			if invasion_route["reverse"]:
 				invasion_points.reverse()
+			Court.support_defense(self, invasion_source, str(state["cities"][invasion_city]["owner"]))
 			state["orders"].append({"id": int(state["next_order"]), "source": invasion_city, "target": invasion_source, "units": enemy_units, "general": {}, "fleet": {"transport": 0, "warship": 0}, "fleet_port": -1, "points": invasion_points, "segments": [{"to": invasion_source, "sea": false}], "sea": false, "elapsed": 0.0, "duration": 10.0, "ration_reserve": 0, "unfed_days": 0, "supplied": true, "march_days_charged": 0, "battle_days_charged": 0, "returning": false, "return_days_charged": 0, "status": "marching", "ai_enemy": true, "owner": str(state["cities"][invasion_city]["owner"])})
 			state["next_order"] += 1
 			log_event("%s的敌军向%s进军。" % [state["cities"][invasion_city]["name"], state["cities"][invasion_source]["name"]])
@@ -1706,6 +1757,10 @@ func ai_war_tick() -> void:
 			var attacker = str(state["cities"][int(source)]["owner"])
 			var defender = str(state["cities"][target]["owner"])
 			if attacker == defender or attacker == "player" or defender == "player": continue
+			if bool(Court.treaty(self, attacker).get("vassal", false)) or bool(Court.treaty(self, defender).get("vassal", false)):
+				continue
+			if bool(edge["route"]["sea"]) and (building_level(int(source), "shipyard") == 0 or int(state["cities"][int(source)]["fleet"]["warship"]) == 0):
+				continue
 			if int(source) < target: candidates.append([int(source), target])
 	if candidates.is_empty(): return
 	var pair = candidates[int(state["day"]) % candidates.size()]
@@ -1713,9 +1768,11 @@ func ai_war_tick() -> void:
 	var defender_city: Dictionary = state["cities"][pair[1]]
 	var attack_power = power(attacker_city["units"]) * (1.0 + building_level(pair[0], "barracks") * .12)
 	var defense_power = power(defender_city["units"]) * (1.0 + building_level(pair[1], "walls") * .15)
-	if attack_power > defense_power * 1.25:
+	if attack_power > defense_power * Court.aggression(self, str(attacker_city["owner"])):
 		var previous = defender_city["owner"]
 		defender_city["owner"] = attacker_city["owner"]
+		normalize_capitals(state["cities"])
+		Court.chronicle(self, "%s吞并了%s。" % [owner_name(attacker_city["owner"]), defender_city["name"]])
 		log_event("%s征服了%s，%s的版图扩大。" % [owner_name(attacker_city["owner"]), defender_city["name"], owner_name(attacker_city["owner"])])
 	else:
 		log_event("%s与%s在边境交战，守军暂时守住了城池。" % [owner_name(attacker_city["owner"]), defender_city["name"]])
