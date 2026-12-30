@@ -38,6 +38,10 @@ func _ready() -> void:
 	surface.material = shader
 	add_child(surface)
 	surface.show_behind_parent = true
+	# The old province texture was designed for a three-continent prototype.
+	# Keep it loaded for compatibility, but render the strategic world with the
+	# dedicated cartographic layer below.
+	surface.visible = false
 	resized.connect(_layout)
 	_layout()
 
@@ -244,6 +248,7 @@ func _draw() -> void:
 		return
 	var f := _factor()
 	var o := _origin()
+	_draw_strategic_world(o, f)
 	_draw_country_labels()
 	var places := [
 		[Vector2(500, 610), "艾 瑟 兰"],
@@ -311,6 +316,46 @@ func _draw() -> void:
 		draw_string(
 			font, Vector2(26, 71), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("#f2e0b9")
 		)
+
+
+func _map_polygon(points: Array, origin: Vector2, factor: float) -> PackedVector2Array:
+	var result := PackedVector2Array()
+	for point in points:
+		result.append(origin + Vector2(point[0], point[1]) * factor)
+	return result
+
+
+func _draw_strategic_world(origin: Vector2, factor: float) -> void:
+	# A restrained parchment-and-sea palette gives the overview a clear visual
+	# hierarchy. Each continent has a distinct silhouette and terrain bands.
+	draw_rect(Rect2(Vector2.ZERO, size), Color("#0b2b3b"))
+	var continents := [
+		[[[150,260],[270,170],[430,150],[570,190],[700,145],[850,230],[915,360],[870,490],[910,620],[825,740],[850,865],[760,980],[610,1060],[460,1035],[330,1090],[205,1010],[115,900],[145,760],[90,620],[140,485],[105,360]], Color("#7f9d78")],
+		[[[1080,260],[1210,165],[1380,125],[1515,180],[1650,135],[1810,235],[1880,365],[1845,510],[1900,635],[1810,760],[1745,900],[1580,1015],[1400,980],[1250,1040],[1100,945],[1050,790],[1085,650],[1030,510]], Color("#8aa381")],
+		[[[2190,255],[2340,165],[2505,180],[2665,130],[2820,210],[2995,190],[3140,310],[3185,455],[3115,590],[3155,720],[3035,825],[2965,980],[2795,1050],[2630,1020],[2490,1080],[2335,1010],[2220,900],[2150,760],[2190,620],[2130,475]], Color("#8b9b79")],
+		[[[190,1515],[320,1415],[500,1380],[660,1420],[820,1360],[1010,1440],[1190,1400],[1360,1510],[1480,1660],[1450,1810],[1510,1950],[1400,2100],[1250,2210],[1090,2300],[920,2260],[760,2330],[585,2280],[430,2320],[270,2220],[175,2080],[210,1920],[120,1770]], Color("#829b76")],
+		[[[2250,1510],[2390,1410],[2560,1380],[2710,1430],[2880,1370],[3040,1450],[3220,1410],[3420,1490],[3560,1600],[3700,1720],[3740,1880],[3680,2030],[3560,2120],[3460,2260],[3290,2290],[3130,2370],[2950,2320],[2780,2390],[2610,2300],[2450,2320],[2320,2210],[2240,2070],[2290,1910],[2220,1730]], Color("#879d78")]
+	]
+	for continent in continents:
+		var poly := _map_polygon(continent[0], origin, factor)
+		var shadow := PackedVector2Array()
+		for point in poly:
+			shadow.append(point + Vector2(0, 7))
+		draw_colored_polygon(shadow, Color("#061c28aa"))
+		draw_colored_polygon(poly, continent[1])
+		draw_polyline(poly, Color("#c5c69e"), 2.2, true)
+		# Subtle contour lines make the land feel geographic without adding noise.
+		for y in range(230, 2350, 95):
+			var line := PackedVector2Array([origin + Vector2(90, y) * factor, origin + Vector2(3850, y + 18) * factor])
+			draw_polyline(line, Color("#d5d2a555"), 1.0, true)
+	# Mountain chains and rivers are shared visual landmarks.
+	var mountain_lines = [[[250,720],[360,650],[470,710],[590,625],[700,690]], [[1200,720],[1320,640],[1450,700],[1580,610],[1730,680]], [[2380,650],[2520,560],[2650,650],[2800,550],[2980,630]], [[400,1870],[560,1770],[720,1850],[900,1740],[1090,1840]], [[2500,1870],[2700,1770],[2900,1860],[3120,1750],[3400,1840]]]
+	for chain in mountain_lines:
+		draw_polyline(_map_polygon(chain, origin, factor), Color("#526b61aa"), 9.0 * factor, true)
+		draw_polyline(_map_polygon(chain, origin + Vector2(0, -5), factor), Color("#d6d0ac88"), 2.0 * factor, true)
+	var rivers = [[[300,300],[420,470],[380,650],[520,820],[610,1000]], [[1200,250],[1370,420],[1330,600],[1490,780],[1600,950]], [[2300,300],[2490,460],[2450,650],[2700,830],[2880,1010]], [[300,1500],[460,1700],[430,1900],[650,2150]], [[2400,1500],[2620,1680],[2580,1900],[2900,2200]]]
+	for river in rivers:
+		draw_polyline(_map_polygon(river, origin, factor), Color("#4b8ca0aa"), 5.0 * factor, true)
 
 
 func _tooltip_style() -> StyleBoxFlat:
