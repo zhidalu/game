@@ -27,7 +27,9 @@ func _ready() -> void:
 	font = ThemeDB.fallback_font
 	atlas = load("res://assets/world/province_ids.png").get_image()
 	surface = TextureRect.new()
-	surface.texture = load("res://assets/world/terrain.jpg")
+	# Use the five-continent strategic silhouette. Province IDs remain a
+	# lightweight overlay for legacy borders and political tinting.
+	surface.texture = load("res://assets/world/terrain.svg")
 	surface.mouse_filter = MOUSE_FILTER_IGNORE
 	surface.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	shader = ShaderMaterial.new()
@@ -105,7 +107,7 @@ func country_label_layout() -> Array[Dictionary]:
 	if cache_key == country_label_cache_key:
 		return country_label_cache
 	var labels: Array[Dictionary] = []
-	if regions.is_empty() or zoom < .92 or size.x < 140 or size.y < 100:
+	if regions.is_empty() or zoom < 1.05 or size.x < 140 or size.y < 100:
 		country_label_cache = labels
 		country_label_cache_key = cache_key
 		return labels
@@ -139,6 +141,15 @@ func country_label_layout() -> Array[Dictionary]:
 	var font_size = 12 if zoom < 1.35 else (14 if zoom < 2.2 else 17)
 	for info in positions.values():
 		if int(info["count"]) == 0:
+			continue
+		# A world overview only shows major powers. Smaller states appear as the
+		# player zooms in, which keeps the strategic map readable.
+		var minimum_cities := 1
+		if zoom < 1.3:
+			minimum_cities = 10
+		elif zoom < 1.65:
+			minimum_cities = 7
+		if int(info["count"]) < minimum_cities:
 			continue
 		var name = str(info["name"])
 		var width = font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 22
@@ -264,7 +275,7 @@ func _draw() -> void:
 		if capital:
 			draw_line(p + Vector2(-3, 0), p + Vector2(3, 0), Color("#fff0bd"), 2, true)
 			draw_line(p + Vector2(0, -3), p + Vector2(0, 3), Color("#fff0bd"), 2, true)
-		if zoom > 2.45 or capital or i == selected_region or i == hovered_region:
+		if zoom > 2.45 or i == selected_region or i == hovered_region:
 			_text(p + Vector2(0, 18), region["name"], 13 if capital else 12, Color("#fff0d0"))
 	draw_string(
 		font,
