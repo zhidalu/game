@@ -78,6 +78,7 @@ var pending_delete_slot := 0
 var pending_demolish_lot := -1
 var event_window: Window
 var event_event_id := ""
+var event_error_label: Label
 var battle_result_overlay: Control
 var battle_result_order_id := -1
 var header_panel: PanelContainer
@@ -92,6 +93,7 @@ var header_spacer: Control
 var header_time_box: Control
 var header_actions: HBoxContainer
 var sidebar_tween: Tween
+var drawer_tween: Tween
 var status_tween: Tween
 
 
@@ -374,12 +376,12 @@ func toggle_sidebar() -> void:
 		var target_x = sidebar_panel.position.x
 		sidebar_panel.position.x = target_x + 18
 		sidebar_panel.modulate.a = 0.0
-		if sidebar_tween and sidebar_tween.is_valid():
-			sidebar_tween.kill()
-		sidebar_tween = create_tween().set_parallel(true)
-		sidebar_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		sidebar_tween.tween_property(sidebar_panel, "position:x", target_x, 0.18)
-		sidebar_tween.tween_property(sidebar_panel, "modulate:a", 1.0, 0.16)
+		if drawer_tween and drawer_tween.is_valid():
+			drawer_tween.kill()
+		drawer_tween = create_tween().set_parallel(true)
+		drawer_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		drawer_tween.tween_property(sidebar_panel, "position:x", target_x, 0.18)
+		drawer_tween.tween_property(sidebar_panel, "modulate:a", 1.0, 0.16)
 
 
 func update_header() -> void:
@@ -441,10 +443,6 @@ func open_save_manager() -> void:
 		delete_slot_dialog.title = "删除存档"
 		delete_slot_dialog.confirmed.connect(confirm_delete_slot)
 		save_window.add_child(delete_slot_dialog)
-		demolish_dialog = ConfirmationDialog.new()
-		demolish_dialog.title = "拆除建筑"
-		demolish_dialog.confirmed.connect(confirm_demolish)
-		root_ui.add_child(demolish_dialog)
 	refresh_save_manager()
 	save_window.popup_centered()
 
@@ -498,6 +496,7 @@ func load_slot_from_ui(slot: int) -> void:
 	if not sim.load_slot(slot):
 		save_status.text = "无法载入该存档，文件内容无效。"
 		return
+	dismiss_event_window()
 	city_id = int(sim.state["selected"])
 	selected_lot = -1
 	show_world()
@@ -1007,6 +1006,8 @@ func show_tutorial() -> void:
 	dialog.dialog_text = "先在城池建设中完成伐木场、农田和矿场，形成稳定资源产出。\n\n军队每支部队都会消耗粮草。攻打外国前，先把军队调到边境城池，再分段行军。\n\n骑兵适合冲击弓兵和投石车，重矛兵擅长反制骑兵，投石车对城防有效。\n\n市场可补足短缺资源，使团可以改善与其他国家的关系。顶部王国目标会提供阶段性奖励。"
 	dialog.min_size = Vector2i(560, 300)
 	root_ui.add_child(dialog)
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
 	dialog.popup_centered()
 
 
@@ -1413,6 +1414,7 @@ func start_placement(type: String) -> void:
 
 
 func cancel_placement() -> void:
+	placement_has_ground = false
 	build_type = ""
 	road_start = {}
 	scene.clear_preview()
@@ -1453,7 +1455,7 @@ func update_placement(point: Vector2) -> void:
 
 
 func place_at_cursor() -> void:
-	if not placement_has_ground:
+	if build_type.is_empty() or not placement_has_ground:
 		return
 	var error = ""
 	if build_type == "clearing":
@@ -1479,7 +1481,7 @@ func place_at_cursor() -> void:
 		refresh_sidebar()
 		message(
 			{"road": "道路已建成。", "clearing": "已安排伐木队，清理完成后即可建设。"}.get(
-				build_type, "功能区已开工，可以继续规划同类区域。"
+				placed_type, "功能区已开工，已退出选址。"
 			)
 		)
 	else:
@@ -1774,7 +1776,12 @@ func open_battle(battle: Dictionary) -> void:
 			battle["naval_enemy_max"] = maxf(
 				float(battle["naval_enemy_hp"]), int(defender["fleet"]["warship"]) * 100.0
 			)
-	scene.battle(battle, order, sim.state["cities"][int(battle["target"])])
+	var visual_order = order.duplicate(true)
+	var visual_defender = sim.state["cities"][int(battle["target"])].duplicate(true)
+	if bool(order.get("ai_enemy", false)):
+		visual_order["units"] = visual_defender["units"].duplicate(true)
+		visual_defender["units"] = order["units"].duplicate(true)
+	scene.battle(battle, visual_order, visual_defender)
 	last_stage = battle["stage"]
 	section_title.text = (
 		sim.state["cities"][int(battle["target"])]["name"]
@@ -1895,9 +1902,10 @@ func show_battle_result(battle: Dictionary) -> void:
 	var body = column(margin, 14)
 	var target: Dictionary = sim.state["cities"][int(battle["target"])]
 	var won = bool(battle["won"])
-	var title = label(body, "战斗胜利" if won else "远征失败", 32, Color("#e8d18f") if won else Color("#e2a18e"))
+	var title = label(body, ("守城胜利" if won else "城池失守") if battle.get("ai_enemy", false) else ("战斗胜利" if won else "远征失败"), 32, Color("#e8d18f") if won else Color("#e2a18e"))
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var subtitle = label(body, ("%s 已纳入灰松王国版图" if won else "部队未能突破 %s 的防线") % target["name"], 16, Color("#d5e0d2"))
+	var result_description = ("%s 击退了敌军，城池仍由本国控制" if won else "%s 已被敌军占领") if battle.get("ai_enemy", false) else ("%s 已纳入灰松王国版图" if won else "部队未能突破 %s 的防线")
+	var subtitle = label(body, result_description % target["name"], 16, Color("#d5e0d2"))
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var divider = HSeparator.new()
 	divider.add_theme_constant_override("separation", 10)
@@ -1914,7 +1922,7 @@ func show_battle_result(battle: Dictionary) -> void:
 	if not order.is_empty() and not bool(order.get("supplied", true)):
 		supply_text = "远征中曾断粮，攻击力受到影响"
 	label(body, supply_text, 13, Color("#e6ad8d") if "断粮" in supply_text else Color("#9fc7ae"), true)
-	var note = "城池现在可以进入建设与驻军管理。" if won else "残部已撤回原路线，地图上的行军状态会继续更新。"
+	var note = "返回地图查看本次防守后的版图与驻军。" if battle.get("ai_enemy", false) else ("城池现在可以进入建设与驻军管理。" if won else "返回地图查看部队的撤退或损失情况。")
 	label(body, note, 13, Color("#aabbb1"), true)
 	var actions = row(body, 12)
 	var return_button = button(actions, "返回世界地图", show_world, true)
@@ -1992,21 +2000,47 @@ func update_dynamic() -> void:
 		item["number"].text = "%d / %d" % [int(item["bar"].value), int(item["bar"].max_value)]
 
 
+func dismiss_event_window() -> void:
+	if is_instance_valid(event_window):
+		event_window.hide()
+		event_window.queue_free()
+	event_window = null
+	event_error_label = null
+	event_event_id = ""
+
+
+func close_event_window() -> void:
+	if is_instance_valid(event_error_label):
+		event_error_label.text = "请明确选择处理方式，关闭窗口不会代替你作出决定。"
+
+
 func show_next_event() -> void:
-	if event_window != null and event_window.visible:
+	if is_instance_valid(event_window):
+		return
+	if mode == "battle" or is_instance_valid(battle_result_overlay):
+		return
+	if is_instance_valid(save_window) and save_window.visible:
 		return
 	var queue: Array = sim.state.get("event_queue", [])
 	if queue.is_empty():
 		return
 	var event: Dictionary = queue[0]
 	event_event_id = str(event["id"])
+	left_drag_active = false
+	panning = false
+	orbiting = false
 	event_window = Window.new()
 	event_window.title = str(event["title"])
-	event_window.size = Vector2i(600, 360)
-	event_window.min_size = Vector2i(520, 300)
+	event_window.size = Vector2i(620, 430)
+	event_window.min_size = Vector2i(520, 350)
 	event_window.theme = root_ui.theme
-	event_window.close_requested.connect(func(): resolve_event_choice(event_event_id, str(event["choices"][1]["id"])))
+	event_window.exclusive = true
+	event_window.close_requested.connect(close_event_window)
 	root_ui.add_child(event_window)
+	var background = ColorRect.new()
+	background.color = Color("#111b25")
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	event_window.add_child(background)
 	var margin = MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	margin.add_theme_constant_override("margin_left", 26)
@@ -2017,32 +2051,44 @@ func show_next_event() -> void:
 	var body = column(margin, 14)
 	label(body, str(event["title"]), 26, Color("#efdfb9"))
 	note(body, str(event["detail"]))
-	var choices = column(body, 8)
+	label(body, "世界已暂停 · 选择后继续", 13, Color("#d8c395"))
+	var scroll = ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	body.add_child(scroll)
+	var choices = column(scroll, 8)
+	choices.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for choice in event["choices"]:
 		var action = button(choices, str(choice["name"]), resolve_event_choice.bind(event_event_id, str(choice["id"])), true)
 		action.tooltip_text = str(choice["detail"])
-		label(choices, str(choice["detail"]), 12, Color("#aab9c7"), true)
+		label(choices, str(choice["detail"]), 14, Color("#aab9c7"), true)
+	event_error_label = label(body, "", 14, Color("#ed9e89"), true)
 	event_window.popup_centered()
 
 
 func resolve_event_choice(event_id: String, choice_id: String) -> void:
+	if event_id != event_event_id:
+		return
 	var error = sim.resolve_event(event_id, choice_id)
 	if not error.is_empty():
-		message(error)
+		if is_instance_valid(event_error_label):
+			event_error_label.text = error
 		return
-	if event_window != null:
-		event_window.hide()
-	message("事件处理完成。")
+	dismiss_event_window()
+	message("事件处理完成，结果已保存。")
 	refresh_sidebar()
 
 
 func _process(delta: float) -> void:
 	if sim == null:
 		return
+	if is_instance_valid(event_window) or is_instance_valid(battle_result_overlay):
+		return
+	if is_instance_valid(save_window) and save_window.visible:
+		return
 	sim.tick(delta)
-	show_next_event()
 	for battle in sim.state["battles"]:
-		if not battle["over"] and not battle.get("announced", false):
+		if mode != "battle" and not battle["over"] and not battle.get("announced", false):
 			battle["announced"] = true
 			open_battle(battle)
 			message("军队已抵达战场，可以选择战术或撤军。")
@@ -2065,10 +2111,13 @@ func _process(delta: float) -> void:
 			scene.city(sim.state["cities"][city_id], selected_lot)
 		if mode == "world" and route_source >= 0 and route_target >= 0:
 			route_preview = sim.route_plan(route_source, route_target)
-			allocations.clear()
-			for unit in sim.state["cities"][route_source]["units"]:
-				allocations.append(int(unit["count"]))
+			var source_units: Array = sim.state["cities"][route_source]["units"]
+			if allocations.size() != source_units.size():
+				allocations.resize(source_units.size())
+			for index in range(source_units.size()):
+				allocations[index] = clampi(int(allocations[index]), 0, int(source_units[index]["count"]))
 		refresh_sidebar()
+	show_next_event()
 	ui_clock += delta
 	save_clock += delta
 	if ui_clock > .35:

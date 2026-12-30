@@ -440,6 +440,27 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		parsed["policy"] = "development"
 	if not parsed.get("event_queue", []) is Array:
 		parsed["event_queue"] = []
+	var event_ids: Dictionary = {}
+	var valid_events: Array = []
+	for event in parsed["event_queue"]:
+		if not event is Dictionary or str(event.get("id", "")).is_empty():
+			continue
+		if event_ids.has(str(event["id"])) or not event.get("choices", []) is Array:
+			continue
+		var choices: Array = []
+		for choice in event.get("choices", []):
+			if choice is Dictionary and event_choice_supported(str(event.get("type", "")), str(choice.get("id", ""))):
+				choice["name"] = str(choice.get("name", choice["id"]))
+				choice["detail"] = str(choice.get("detail", ""))
+				choices.append(choice)
+		if choices.is_empty():
+			continue
+		event["choices"] = choices
+		event["title"] = str(event.get("title", "王国事件"))
+		event["detail"] = str(event.get("detail", ""))
+		event_ids[str(event["id"])] = true
+		valid_events.append(event)
+	parsed["event_queue"] = valid_events
 	for city in parsed["cities"]:
 		if not city.has("specialization"):
 			city["specialization"] = city_specialization(city)
@@ -498,6 +519,15 @@ func normalize_state(parsed: Variant, defaults: Dictionary) -> Dictionary:
 		Land.prepare_forest(parsed["cities"][i])
 		parsed["cities"][i]["name"] = WORLD["regions"][i]["name"]
 		parsed["cities"][i]["type"] = parsed["cities"][i].get("type", WORLD["regions"][i]["type"])
+	for battle in parsed.get("battles", []):
+		battle["announced"] = false
+		if not parsed["orders"].any(func(order): return int(order["id"]) == int(battle["order_id"]) and order["status"] != "done"):
+			battle["over"] = true
+	for order in parsed["orders"]:
+		if bool(order.get("ai_enemy", false)) and order.get("points", []).size() < 2:
+			var source = int(order["source"])
+			var target = int(order["target"])
+			order["points"] = [parsed["cities"][source]["position"].duplicate(), parsed["cities"][target]["position"].duplicate()]
 	normalize_capitals(parsed["cities"])
 	for order in parsed.get("orders", []):
 		if not order is Dictionary:
@@ -1252,7 +1282,9 @@ func tick(delta: float) -> void:
 
 
 func arrive(order: Dictionary) -> void:
-	if not bool(order.get("ration_legacy", false)):
+	if order.get("status", "") != "marching":
+		return
+	if not bool(order.get("ai_enemy", false)) and not bool(order.get("ration_legacy", false)):
 		var expected_days = maxi(1, ceili(float(order["duration"]) / DAY_SECONDS))
 		var charged_days = int(order.get("march_days_charged", 0))
 		if bool(order.get("returning", false)):
@@ -1266,6 +1298,20 @@ func arrive(order: Dictionary) -> void:
 			order["march_days_charged"] = expected_days
 	var target = int(order["target"])
 	var city: Dictionary = state["cities"][target]
+	if bool(order.get("ai_enemy", false)) and city["owner"] != "player":
+		var owner = str(order.get("owner", state["cities"][int(order["source"])]["owner"]))
+		if city["owner"] == owner:
+			for unit in order["units"]:
+				add_unit(city["units"], unit["type"], int(unit["level"]), int(unit["count"]))
+		else:
+			var source_city: Dictionary = state["cities"][int(order["source"])]
+			if source_city["owner"] == owner:
+				for unit in order["units"]:
+					add_unit(source_city["units"], unit["type"], int(unit["level"]), int(unit["count"]))
+		order["status"] = "done"
+		log_event("敌军目标归属已改变，本次入侵结束。")
+		revision += 1
+		return
 	if city["owner"] == "player" and not bool(order.get("ai_enemy", false)):
 		for unit in order["units"]:
 			add_unit(city["units"], unit["type"], int(unit["level"]), int(unit["count"]))
@@ -1276,8 +1322,12 @@ func arrive(order: Dictionary) -> void:
 		log_event("援军已抵达%s。" % city["name"])
 	else:
 		order["status"] = "battle"
-		var defender_power = power(city["units"]) if bool(order.get("ai_enemy", false)) else power(order["units"])
-		var attacker_power = power(order["units"]) if bool(order.get("ai_enemy", false)) else power(city["units"])
+		var defending = bool(order.get("ai_enemy", false))
+		var player_power = power(city["units"]) if defending else power(order["units"])
+		var enemy_power = power(order["units"]) if defending else power(city["units"])
+		var wall_bonus = 1 + building_level(target, "walls") * .15
+		var player_health = player_power * 5 * (wall_bonus if defending else 1.0)
+		var enemy_health = enemy_power * 5 * (1.0 if defending else wall_bonus)
 		state["battles"].append(
 			{
 				"order_id": order["id"],
@@ -1285,17 +1335,17 @@ func arrive(order: Dictionary) -> void:
 				"stage": "sea" if order["sea"] and int(city["fleet"]["warship"]) > 0 else "land",
 				"time": 0.0,
 				"tactic": "guard",
-				"player_hp": defender_power * 5 * (1 + building_level(target, "walls") * .15) if bool(order.get("ai_enemy", false)) else attacker_power * 5,
-				"enemy_hp": attacker_power * 5 if bool(order.get("ai_enemy", false)) else defender_power * 5 * (1 + building_level(target, "walls") * .15),
-				"player_max": defender_power * 5 * (1 + building_level(target, "walls") * .15) if bool(order.get("ai_enemy", false)) else attacker_power * 5,
-				"enemy_max": attacker_power * 5 if bool(order.get("ai_enemy", false)) else defender_power * 5 * (1 + building_level(target, "walls") * .15),
+				"player_hp": player_health,
+				"enemy_hp": enemy_health,
+				"player_max": player_health,
+				"enemy_max": enemy_health,
 				"naval_hp": maxf(1, int(order["fleet"]["warship"]) * 100),
 				"naval_enemy_hp": maxf(1, int(city["fleet"]["warship"]) * 100),
 				"naval_max": maxf(1, int(order["fleet"]["warship"]) * 100),
 				"naval_enemy_max": maxf(1, int(city["fleet"]["warship"]) * 100),
 				"over": false,
-				"won": false
-				,"ai_enemy": bool(order.get("ai_enemy", false))
+				"won": false,
+				"ai_enemy": bool(order.get("ai_enemy", false))
 			}
 		)
 		log_event("军队抵达%s，战斗开始。" % city["name"])
@@ -1328,7 +1378,10 @@ func battle_tick(battle: Dictionary, delta: float) -> bool:
 	battle["time"] = 0.0
 	var order = order_by_id(int(battle["order_id"]))
 	if order.is_empty():
-		return false
+		battle["over"] = true
+		battle["won"] = false
+		revision += 1
+		return true
 	var city: Dictionary = state["cities"][int(battle["target"])]
 	if battle["stage"] == "sea":
 		battle["naval_enemy_hp"] -= int(order["fleet"]["warship"]) * 32
@@ -1340,6 +1393,13 @@ func battle_tick(battle: Dictionary, delta: float) -> bool:
 			revision += 1
 		elif float(battle["naval_hp"]) <= 0:
 			finish_battle(battle, false)
+	elif bool(order.get("ai_enemy", false)):
+		var offense = {"guard": .9, "advance": 1.4, "flank": 1.15}.get(battle.get("tactic", "guard"), .9)
+		var defense = {"guard": .65, "advance": 1.2, "flank": .85}.get(battle.get("tactic", "guard"), .65)
+		battle["enemy_hp"] -= power(city["units"]) * offense * .8
+		battle["player_hp"] -= power(order["units"]) * defense * .7
+		if float(battle["enemy_hp"]) <= 0 or float(battle["player_hp"]) <= 0:
+			finish_battle(battle, float(battle["player_hp"]) > 0)
 	else:
 		var offense = {"guard": .9, "advance": 1.4, "flank": 1.15}[battle["tactic"]]
 		var defense = {"guard": .65, "advance": 1.2, "flank": .85}[battle["tactic"]]
@@ -1384,7 +1444,7 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 	if order.is_empty():
 		return
 	var city: Dictionary = state["cities"][int(battle["target"])]
-	if int(order.get("battle_days_charged", 0)) == 0:
+	if not bool(order.get("ai_enemy", false)) and int(order.get("battle_days_charged", 0)) == 0:
 		consume_order_rations(order, unit_count(order["units"]))
 		order["battle_days_charged"] = 1
 	if bool(order.get("ai_enemy", false)):
@@ -1392,13 +1452,16 @@ func finish_battle(battle: Dictionary, won: bool) -> void:
 			order["status"] = "done"
 			log_event("%s守住了敌军进攻。" % city["name"])
 		else:
-			var enemy_owner = str(state["cities"][int(order["source"])] ["owner"])
+			var enemy_owner = str(order.get("owner", state["cities"][int(order["source"])]["owner"]))
 			city["owner"] = enemy_owner
+			city["jobs"] = []
+			city["general"] = {}
 			city["loyalty"] = 48
 			city["units"] = order["units"].duplicate(true)
 			order["status"] = "done"
 			log_event("%s被%s攻陷，边境版图发生变化。" % [city["name"], owner_name(city["owner"])])
-		settle_order_rations(order)
+		normalize_capitals(state["cities"])
+		revision += 1
 		save()
 		return
 	if won:
@@ -1534,6 +1597,11 @@ func queue_event(event: Dictionary) -> void:
 		log_event("发生事件：%s。" % event["title"])
 
 
+func event_choice_supported(type: String, choice_id: String) -> bool:
+	var supported = {"harvest": ["store", "festival"], "disaster": ["relief", "ration", "repair", "wait"], "trade": ["welcome", "tax"], "invasion": ["mobilize", "watch"]}
+	return choice_id in supported.get(type, [])
+
+
 func resolve_event(event_id: String, choice_id: String) -> String:
 	var queue: Array = state.get("event_queue", [])
 	var event: Dictionary = {}
@@ -1543,6 +1611,8 @@ func resolve_event(event_id: String, choice_id: String) -> String:
 			break
 	if event.is_empty():
 		return "事件已经结束。"
+	if not event.get("choices", []).any(func(choice): return str(choice.get("id", "")) == choice_id):
+		return "无效的事件选择。"
 	var type = str(event.get("type", ""))
 	match type + ":" + choice_id:
 		"harvest:store": state["resources"]["food"] += 160
@@ -1569,11 +1639,16 @@ func resolve_event(event_id: String, choice_id: String) -> String:
 		"invasion:mobilize":
 			if int(state["resources"]["gold"]) < 120: return "金币不足，无法紧急动员。"
 			state["resources"]["gold"] -= 120
-			var frontier = int(WORLD["start"])
-			for index in range(state["cities"].size()):
-				if state["cities"][index]["owner"] == "player":
-					frontier = index
-					break
+			var frontier = int(event.get("city", WORLD["start"]))
+			if frontier < 0 or frontier >= state["cities"].size() or not owned(frontier):
+				frontier = -1
+				for index in range(state["cities"].size()):
+					if owned(index):
+						frontier = index
+						break
+			if frontier < 0:
+				state["resources"]["gold"] += 120
+				return "已无可动员的本国城池，请选择其他处理方式。"
 			add_unit(state["cities"][frontier]["units"], "militia", 1, 3)
 			state["cities"][frontier]["loyalty"] = mini(100, int(state["cities"][frontier]["loyalty"]) + 4)
 		"invasion:watch":
@@ -1584,6 +1659,8 @@ func resolve_event(event_id: String, choice_id: String) -> String:
 	queue.erase(event)
 	log_event("已处理事件%s。" % event["title"])
 	state["event_queue"] = queue
+	revision += 1
+	save()
 	return ""
 
 
@@ -1591,20 +1668,36 @@ func ai_war_tick() -> void:
 	var candidates: Array = []
 	var invasion_city = -1
 	var invasion_source = -1
+	var invasion_route: Dictionary = {}
 	for source in route_graph:
 		for edge in route_graph[source]:
 			var target = int(edge["to"])
 			if str(state["cities"][int(source)]["owner"]) == "player" or str(state["cities"][target]["owner"]) != "player":
 				continue
+			if bool(edge["route"]["sea"]):
+				continue
+			invasion_route = edge
 			invasion_city = int(source)
 			invasion_source = target
 			break
 		if invasion_city >= 0: break
 	if invasion_city >= 0:
-		queue_event({"id": "invasion_%d" % int(state["day"]), "type": "invasion", "title": "敌国边境集结", "detail": "%s在%s附近集结军队，边境可能遭到入侵。" % [owner_name(state["cities"][invasion_city]["owner"]), state["cities"][invasion_city]["name"]], "choices": [{"id": "mobilize", "name": "紧急动员", "detail": "消耗 120 金币，边境驻军获得援军。"}, {"id": "watch", "name": "继续观望", "detail": "节省国库，但边境城民心下降。"}]})
-		if int(state["day"]) % 14 == 0 and not state["orders"].any(func(order): return bool(order.get("ai_enemy", false)) and order["status"] == "marching"):
-			var enemy_units = state["cities"][invasion_city]["units"].duplicate(true)
-			state["orders"].append({"id": int(state["next_order"]), "source": invasion_city, "target": invasion_source, "units": enemy_units, "general": {}, "fleet": {"transport": 0, "warship": 0}, "fleet_port": -1, "points": [], "segments": [], "sea": false, "elapsed": 0.0, "duration": 10.0, "ration_reserve": 0, "unfed_days": 0, "supplied": true, "march_days_charged": 0, "battle_days_charged": 0, "returning": false, "return_days_charged": 0, "status": "marching", "ai_enemy": true})
+		queue_event({"id": "invasion_%d" % int(state["day"]), "type": "invasion", "city": invasion_source, "title": "敌国边境集结", "detail": "%s在%s附近集结军队，边境可能遭到入侵。" % [owner_name(state["cities"][invasion_city]["owner"]), state["cities"][invasion_city]["name"]], "choices": [{"id": "mobilize", "name": "紧急动员", "detail": "消耗 120 金币，边境驻军获得援军。"}, {"id": "watch", "name": "继续观望", "detail": "节省国库，但边境城民心下降。"}]})
+		if int(state["day"]) % 14 == 0 and not state["orders"].any(func(order): return bool(order.get("ai_enemy", false)) and order["status"] in ["marching", "battle"]):
+			var enemy_units: Array = []
+			for unit in state["cities"][invasion_city]["units"]:
+				var amount = int(unit["count"]) / 2
+				if amount > 0:
+					var detachment = unit.duplicate(true)
+					detachment["count"] = amount
+					enemy_units.append(detachment)
+					unit["count"] -= amount
+			if enemy_units.is_empty():
+				return
+			var invasion_points: Array = invasion_route["route"]["points"].duplicate(true)
+			if invasion_route["reverse"]:
+				invasion_points.reverse()
+			state["orders"].append({"id": int(state["next_order"]), "source": invasion_city, "target": invasion_source, "units": enemy_units, "general": {}, "fleet": {"transport": 0, "warship": 0}, "fleet_port": -1, "points": invasion_points, "segments": [{"to": invasion_source, "sea": false}], "sea": false, "elapsed": 0.0, "duration": 10.0, "ration_reserve": 0, "unfed_days": 0, "supplied": true, "march_days_charged": 0, "battle_days_charged": 0, "returning": false, "return_days_charged": 0, "status": "marching", "ai_enemy": true, "owner": str(state["cities"][invasion_city]["owner"])})
 			state["next_order"] += 1
 			log_event("%s的敌军向%s进军。" % [state["cities"][invasion_city]["name"], state["cities"][invasion_source]["name"]])
 	for source in route_graph:
@@ -1654,6 +1747,8 @@ func consume_order_rations(order: Dictionary, amount: int) -> bool:
 
 func consume_field_rations() -> void:
 	for order in state["orders"]:
+		if bool(order.get("ai_enemy", false)):
+			continue
 		if order["status"] not in ["marching", "battle"]:
 			continue
 		var daily_need = unit_count(order["units"])
@@ -1679,7 +1774,7 @@ func consume_field_rations() -> void:
 
 
 func settle_order_rations(order: Dictionary) -> void:
-	if bool(order.get("ration_legacy", false)):
+	if bool(order.get("ai_enemy", false)) or bool(order.get("ration_legacy", false)):
 		return
 	var remaining = int(order.get("ration_reserve", 0))
 	if remaining > 0:
