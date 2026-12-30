@@ -92,6 +92,7 @@ func _layout() -> void:
 	surface.position = _origin()
 	surface.size = WORLD * _factor()
 	shader.set_shader_parameter("border_pixels", 1.1 / _factor())
+	shader.set_shader_parameter("detail_level", clampf((zoom - 1.0) * 2.2, 0.0, 1.0))
 	queue_redraw()
 
 
@@ -256,10 +257,16 @@ func _draw() -> void:
 	_draw_routes(o, f)
 	for i in range(regions.size()):
 		var region: Dictionary = regions[i]
+		var capital: bool = region.get("type", "town") == "capital"
+		# The strategic overview prioritizes capitals and major powers. Local
+		# towns appear after zooming in, preventing hundreds of dots at once.
+		if zoom < 1.28 and not capital and i != selected_region and i != hovered_region:
+			continue
+		if zoom < 1.55 and not capital and i % 2 == 1 and i != selected_region and i != hovered_region:
+			continue
 		var p := o + Vector2(region["position"][0], region["position"][1]) * f
 		if not Rect2(Vector2(-30, -30), size + Vector2(60, 60)).has_point(p):
 			continue
-		var capital: bool = region.get("type", "town") == "capital"
 		var s := 5.5 if capital else 3.3
 		if i == selected_region:
 			draw_arc(p, s + 7, 0, TAU, 32, Color("#f7d580"), 2, true)
