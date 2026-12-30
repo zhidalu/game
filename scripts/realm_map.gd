@@ -279,7 +279,7 @@ func _draw() -> void:
 	draw_string(
 		font,
 		Vector2(16, size.y - 11),
-		"五大陆  ·  78 国  ·  390 城   |   %s" % ("选择目标城池规划路线" if route_mode else "点击城池或辖区进入城市"),
+		" %d大陆  ·  %d国  ·  %d城   |   %s" % [DATA["continents"].size(), DATA["factions"].size(), regions.size(), ("选择目标城池规划路线" if route_mode else "点击城池或辖区进入城市")],
 		HORIZONTAL_ALIGNMENT_LEFT,
 		-1,
 		12,
