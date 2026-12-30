@@ -27,9 +27,9 @@ func _ready() -> void:
 	font = ThemeDB.fallback_font
 	atlas = load("res://assets/world/province_ids.png").get_image()
 	surface = TextureRect.new()
-	# Use the five-continent strategic silhouette. Province IDs remain a
-	# lightweight overlay for legacy borders and political tinting.
-	surface.texture = load("res://assets/world/terrain.svg")
+	# Keep the hand-painted terrain atlas as the visual base. Province IDs are
+	# a lightweight overlay for borders and political tinting.
+	surface.texture = load("res://assets/world/terrain.jpg")
 	surface.mouse_filter = MOUSE_FILTER_IGNORE
 	surface.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	shader = ShaderMaterial.new()
