@@ -41,7 +41,7 @@ func _ready() -> void:
 	# The old province texture was designed for a three-continent prototype.
 	# Keep it loaded for compatibility, but render the strategic world with the
 	# dedicated cartographic layer below.
-	surface.visible = false
+	surface.visible = true
 	resized.connect(_layout)
 	_layout()
 
@@ -326,6 +326,11 @@ func _map_polygon(points: Array, origin: Vector2, factor: float) -> PackedVector
 
 
 func _draw_strategic_world(origin: Vector2, factor: float) -> void:
+	# The atlas is the authoritative terrain layer. Drawing additional flat
+	# continent polygons here created the unwanted diagram-like appearance.
+	return
+	# Legacy fallback geometry is intentionally unreachable and retained below
+	# only as documentation for the previous prototype layout.
 	# A restrained parchment-and-sea palette gives the overview a clear visual
 	# hierarchy. Each continent has a distinct silhouette and terrain bands.
 	draw_rect(Rect2(Vector2.ZERO, size), Color("#0b2b3b"))
@@ -344,15 +349,8 @@ func _draw_strategic_world(origin: Vector2, factor: float) -> void:
 		draw_colored_polygon(shadow, Color("#061c28aa"))
 		draw_colored_polygon(poly, continent[1])
 		draw_polyline(poly, Color("#c5c69e"), 2.2, true)
-		# Subtle contour lines make the land feel geographic without adding noise.
-		for y in range(230, 2350, 95):
-			var line := PackedVector2Array([origin + Vector2(90, y) * factor, origin + Vector2(3850, y + 18) * factor])
-			draw_polyline(line, Color("#d5d2a555"), 1.0, true)
-	# Mountain chains and rivers are shared visual landmarks.
-	var mountain_lines = [[[250,720],[360,650],[470,710],[590,625],[700,690]], [[1200,720],[1320,640],[1450,700],[1580,610],[1730,680]], [[2380,650],[2520,560],[2650,650],[2800,550],[2980,630]], [[400,1870],[560,1770],[720,1850],[900,1740],[1090,1840]], [[2500,1870],[2700,1770],[2900,1860],[3120,1750],[3400,1840]]]
-	for chain in mountain_lines:
-		draw_polyline(_map_polygon(chain, origin, factor), Color("#526b61aa"), 9.0 * factor, true)
-		draw_polyline(_map_polygon(chain, origin + Vector2(0, -5), factor), Color("#d6d0ac88"), 2.0 * factor, true)
+	# Rivers are the only overview guide lines. They are kept short and local
+	# to the land masses so the sea remains visually clean.
 	var rivers = [[[300,300],[420,470],[380,650],[520,820],[610,1000]], [[1200,250],[1370,420],[1330,600],[1490,780],[1600,950]], [[2300,300],[2490,460],[2450,650],[2700,830],[2880,1010]], [[300,1500],[460,1700],[430,1900],[650,2150]], [[2400,1500],[2620,1680],[2580,1900],[2900,2200]]]
 	for river in rivers:
 		draw_polyline(_map_polygon(river, origin, factor), Color("#4b8ca0aa"), 5.0 * factor, true)
